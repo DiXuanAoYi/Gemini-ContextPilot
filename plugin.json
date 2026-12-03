@@ -1,0 +1,13 @@
+{
+  "name": "context-pilot",
+  "displayName": "ContextPilot",
+  "version": "1.6.0",
+  "description": "上下文水位监控、L0–L3 分层压缩与无损交接 — Zero-dependency context watermark monitor, L0-L3 tiered shield & archive, A/B benchmark, and clean handoff plugin for Google Antigravity.",
+  "author": "DiXuanAoYi",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "打开 ContextPilot 侧边栏，查看当前上下文点阵水位、KV 缓存命中率与动态压缩策略",
+    "检索 SQLite FTS5 归档库中之前被 L0/L1 压缩掉的日志或文件上下文",
+    "将当前核心架构决策 Pin 锁定到工作记忆，并生成结构化无损交接摘要"
+  ]
+}

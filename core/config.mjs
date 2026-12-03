@@ -1,0 +1,280 @@
+import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { atomicWriteJson } from './atomic-fs.mjs';
+import { getConfigPath, getSessionConfigPath } from './paths.mjs';
+
+export const PRESET_MAX_TOKENS = [200000, 500000, 1000000];
+export const MIN_MAX_TOKENS = 10000;      // 10K
+export const MAX_MAX_TOKENS = 10000000;   // 10M
+
+export function parseTokenCeiling(input) {
+  if (typeof input === 'number') {
+    if (!Number.isFinite(input) || input <= 0) return null;
+    const val = input < 1000 ? Math.round(input * 1000) : Math.round(input);
+    return Math.max(MIN_MAX_TOKENS, Math.min(MAX_MAX_TOKENS, val));
+  }
+  const s = String(input || '').trim().toLowerCase().replace(/[,_\s]/g, '');
+  if (!s) return null;
+  const m = s.match(/^(\d+(?:\.\d+)?)([km])?$/);
+  if (!m) return null;
+  const num = Number(m[1]);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  let val = num;
+  if (m[2] === 'm') val = num * 1000000;
+  else if (m[2] === 'k') val = num * 1000;
+  else if (num < 1000) val = num * 1000; // e.g. user typed "300" meaning 300K
+  return Math.max(MIN_MAX_TOKENS, Math.min(MAX_MAX_TOKENS, Math.round(val)));
+}
+
+export function formatTokenCap(n) {
+  const val = Number(n) || 200000;
+  if (val >= 1000000) {
+    const m = val / 1000000;
+    return `${Number.isInteger(m) ? m : Number(m.toFixed(2))}M`;
+  }
+  const k = val / 1000;
+  return `${Number.isInteger(k) ? k : Number(k.toFixed(1))}K`;
+}
+
+export const PHASE_PRESETS = {
+  research: {
+    id: 'research',
+    nameZh: '深度探索',
+    nameEn: 'Research',
+    descZh: '保留搜索结论与架构图谱，激进折叠大段源码原文',
+    descEn: 'Preserve findings & architecture maps; fold large raw files aggressively.',
+    l1Pct: 42,
+    l2Pct: 66,
+    l3Pct: 78,
+    keepRecentTurns: 2,
+    weights: { system: 80, mcp: 65, chat: 78, files: 46, tools: 40, pinned: 100 },
+  },
+  coding: {
+    id: 'coding',
+    nameZh: '核心编码',
+    nameEn: 'Coding',
+    descZh: '高权保护在编源码与接口契约，强力压缩旧终端测试日志',
+    descEn: 'Protect active source edits & contracts; aggressively compress stale logs.',
+    l1Pct: 50,
+    l2Pct: 72,
+    l3Pct: 80,
+    keepRecentTurns: 3,
+    weights: { system: 85, mcp: 60, chat: 74, files: 82, tools: 36, pinned: 100 },
+  },
+  debugging: {
+    id: 'debugging',
+    nameZh: '故障排查',
+    nameEn: 'Debugging',
+    descZh: '高权保护报错堆栈、失败用例与已排除假设，防止重复踩坑',
+    descEn: 'Protect stack traces, failing tests & ruled-out hypotheses.',
+    l1Pct: 55,
+    l2Pct: 75,
+    l3Pct: 84,
+    keepRecentTurns: 4,
+    weights: { system: 80, mcp: 55, chat: 76, files: 72, tools: 80, pinned: 100 },
+  },
+  review: {
+    id: 'review',
+    nameZh: '架构评审',
+    nameEn: 'Review',
+    descZh: '优先保留 Git Diff 变更、安全边界与规范清单',
+    descEn: 'Prioritize diffs, security boundaries & checklist invariants.',
+    l1Pct: 46,
+    l2Pct: 68,
+    l3Pct: 80,
+    keepRecentTurns: 3,
+    weights: { system: 88, mcp: 60, chat: 78, files: 76, tools: 48, pinned: 100 },
+  },
+};
+
+export const DEFAULT_CONFIG = {
+  lang: 'zh',
+  currency: 'CNY',         // Display currency for session cost & cache savings ('CNY' | 'USD')
+  scopeToSession: true,    // Default ON: edits apply ONLY to the current conversation (isolated context env)
+  maxTokens: 200000,       // Default 200K pricing cliff ceiling; presets: 200K / 500K / 1M + custom
+  warnPercent: 80,
+  autoSilent: true,        // User preference #2: full-auto silent L1/L2/L3 execution
+  phase: 'coding',
+  autoDetectPhase: true,
+  l0Enabled: true,         // User preference #3: default ON for verbose dev commands
+  l0MinBytes: 2500,        // Archive & compress outputs >= 2.5 KB
+  readShield: true,        // Truncate oversized read_file calls BEFORE they enter the context (true compression)
+  readShieldMaxLines: 400, // Max lines returned per read_file call when the model asks for more
+  l0DedupReads: true,      // Track SHA-256 of read files to warn/dedup unchanged re-reads
+  l1Enabled: true,
+  l1Pct: 50,
+  keepRecentTurns: 3,
+  l2Enabled: true,
+  l2Pct: 72,
+  hysteresisStepPct: 12,   // Avoid KV-Cache thrashing: wait before re-triggering
+  cacheAlign: true,
+  l3Enabled: true,
+  l3Pct: 80,               // L3 auto-handoff trigger percent of active ceiling
+  l3Mode: 'handoff',       // 'handoff' (fresh 0-token chat) | 'in-session' (guided /compact)
+  autoSwitchOnHandoff: true,
+  benchmarkRole: 'off',    // 'off' | 'baseline' (pure-observation bypass) | 'shielded' (A/B experimental)
+};
+
+const GLOBAL_ONLY_KEYS = new Set(['lang', 'currency', 'scopeToSession']);
+const ALLOWED_CONFIG_KEYS = new Set(Object.keys(DEFAULT_CONFIG));
+
+function clamp(v, min, max, fallback) {
+  const n = Number(v);
+  const safeFallback = Math.max(min, Math.min(max, Number(fallback) || min));
+  if (!Number.isFinite(n)) return safeFallback;
+  return Math.max(min, Math.min(max, n));
+}
+
+function pickAllowedKeys(obj) {
+  const out = {};
+  if (!obj || typeof obj !== 'object') return out;
+  for (const [k, v] of Object.entries(obj)) {
+    if (v === undefined || !ALLOWED_CONFIG_KEYS.has(k)) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
+function readJsonSafe(filePath) {
+  if (!filePath || !existsSync(filePath)) return {};
+  try {
+    const parsed = JSON.parse(readFileSync(filePath, 'utf-8'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function normalizeConfig(raw) {
+  const merged = { ...DEFAULT_CONFIG, ...raw };
+  const parsedMax = parseTokenCeiling(merged.maxTokens);
+  merged.maxTokens = parsedMax ?? DEFAULT_CONFIG.maxTokens;
+  if (!PHASE_PRESETS[merged.phase]) merged.phase = 'coding';
+  if (merged.lang !== 'zh' && merged.lang !== 'en') merged.lang = 'zh';
+  merged.currency = merged.currency === 'USD' ? 'USD' : 'CNY';
+  merged.scopeToSession = merged.scopeToSession !== false;
+  merged.l0MinBytes = clamp(merged.l0MinBytes, 500, 65536, DEFAULT_CONFIG.l0MinBytes);
+  merged.readShield = merged.readShield !== false;
+  merged.readShieldMaxLines = Math.round(clamp(merged.readShieldMaxLines, 50, 5000, DEFAULT_CONFIG.readShieldMaxLines));
+  merged.l1Pct = clamp(merged.l1Pct, 25, 75, DEFAULT_CONFIG.l1Pct);
+  merged.l2Pct = clamp(merged.l2Pct, Math.min(85, merged.l1Pct + 5), 90, DEFAULT_CONFIG.l2Pct);
+  merged.l3Pct = clamp(merged.l3Pct, Math.min(95, merged.l2Pct + 4), 96, DEFAULT_CONFIG.l3Pct);
+  merged.warnPercent = clamp(merged.warnPercent, 30, 95, DEFAULT_CONFIG.warnPercent);
+  merged.hysteresisStepPct = clamp(merged.hysteresisStepPct, 2, 30, DEFAULT_CONFIG.hysteresisStepPct);
+  merged.keepRecentTurns = clamp(merged.keepRecentTurns, 1, 10, DEFAULT_CONFIG.keepRecentTurns);
+  merged.l3Mode = merged.l3Mode === 'in-session' ? 'in-session' : 'handoff';
+  merged.benchmarkRole = (merged.benchmarkRole === 'baseline' || merged.benchmarkRole === 'shielded')
+    ? merged.benchmarkRole
+    : 'off';
+  return merged;
+}
+
+export function loadSessionOverride(conversationId = '') {
+  const p = getSessionConfigPath(conversationId);
+  if (!p) return {};
+  const raw = pickAllowedKeys(readJsonSafe(p));
+  for (const k of GLOBAL_ONLY_KEYS) delete raw[k];
+  return raw;
+}
+
+export function hasSessionOverride(conversationId = '') {
+  return Object.keys(loadSessionOverride(conversationId)).length > 0;
+}
+
+export function loadConfig(conversationId = '') {
+  const globalRaw = readJsonSafe(getConfigPath());
+  const sessionRaw = conversationId ? loadSessionOverride(conversationId) : {};
+  return normalizeConfig({ ...globalRaw, ...sessionRaw });
+}
+
+function applyPatchFields(target, patch, fallbackMaxTokens) {
+  const next = { ...target, ...patch };
+  if (patch.maxTokens !== undefined) {
+    const parsed = parseTokenCeiling(patch.maxTokens);
+    if (parsed !== null) next.maxTokens = parsed;
+    else if (fallbackMaxTokens !== undefined) next.maxTokens = fallbackMaxTokens;
+    else delete next.maxTokens;
+  }
+  // If phase changed and explicit thresholds weren't sent in patch, apply phase preset thresholds
+  if (patch.phase && PHASE_PRESETS[patch.phase] && patch.l1Pct === undefined && patch.l2Pct === undefined && patch.l3Pct === undefined) {
+    const preset = PHASE_PRESETS[patch.phase];
+    next.l1Pct = preset.l1Pct;
+    next.l2Pct = preset.l2Pct;
+    next.l3Pct = preset.l3Pct;
+    next.keepRecentTurns = preset.keepRecentTurns;
+  }
+  return next;
+}
+
+export function saveConfig(patch = {}, { conversationId = '', scope = '' } = {}) {
+  const globalPatch = {};
+  const policyPatch = {};
+  for (const [k, v] of Object.entries(patch || {})) {
+    if (v === undefined || !ALLOWED_CONFIG_KEYS.has(k)) continue;
+    if (GLOBAL_ONLY_KEYS.has(k)) globalPatch[k] = v;
+    else policyPatch[k] = v;
+  }
+
+  const globalPath = getConfigPath();
+  let globalCur = normalizeConfig(readJsonSafe(globalPath));
+
+  if (Object.keys(globalPatch).length > 0) {
+    globalCur = normalizeConfig({ ...globalCur, ...globalPatch });
+    atomicWriteJson(globalPath, globalCur);
+  }
+
+  if (Object.keys(policyPatch).length > 0) {
+    const sessionPath = getSessionConfigPath(conversationId);
+    const effectiveScope =
+      scope === 'global' || scope === 'session'
+        ? scope
+        : (sessionPath && globalCur.scopeToSession ? 'session' : 'global');
+
+    if (effectiveScope === 'session' && sessionPath) {
+      const curOverride = loadSessionOverride(conversationId);
+      const nextOverride = applyPatchFields(curOverride, policyPatch, loadConfig(conversationId).maxTokens);
+      for (const k of GLOBAL_ONLY_KEYS) delete nextOverride[k];
+      atomicWriteJson(sessionPath, nextOverride);
+    } else {
+      const nextGlobal = normalizeConfig(applyPatchFields(globalCur, policyPatch, globalCur.maxTokens));
+      atomicWriteJson(globalPath, nextGlobal);
+
+      // When saving globally from a session that had overrides on these same keys, clear those keys so global change takes effect immediately
+      if (sessionPath && existsSync(sessionPath)) {
+        const curOverride = loadSessionOverride(conversationId);
+        const clearKeys = new Set(Object.keys(policyPatch));
+        if (policyPatch.phase && PHASE_PRESETS[policyPatch.phase]) {
+          clearKeys.add('l1Pct');
+          clearKeys.add('l2Pct');
+          clearKeys.add('l3Pct');
+          clearKeys.add('keepRecentTurns');
+        }
+        for (const k of clearKeys) delete curOverride[k];
+        if (Object.keys(curOverride).length === 0) {
+          try { rmSync(sessionPath, { force: true }); } catch {}
+        } else {
+          atomicWriteJson(sessionPath, curOverride);
+        }
+      }
+    }
+  }
+
+  return loadConfig(conversationId);
+}
+
+export function resetSessionConfig(conversationId = '') {
+  const sessionPath = getSessionConfigPath(conversationId);
+  if (sessionPath && existsSync(sessionPath)) {
+    try { rmSync(sessionPath, { force: true }); } catch {}
+  }
+  return loadConfig(conversationId);
+}
+
+export function inheritSessionConfig(fromCid = '', toCid = '') {
+  const srcPath = getSessionConfigPath(fromCid);
+  const dstPath = getSessionConfigPath(toCid);
+  if (!srcPath || !dstPath || srcPath === dstPath) return false;
+  const srcOverride = loadSessionOverride(fromCid);
+  if (Object.keys(srcOverride).length === 0) return false;
+  atomicWriteJson(dstPath, srcOverride);
+  return true;
+}

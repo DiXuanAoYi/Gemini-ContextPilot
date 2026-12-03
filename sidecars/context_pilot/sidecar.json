@@ -1,0 +1,21 @@
+{
+  "command": "node",
+  "args": ["main.mjs"],
+  "restart_policy": "always",
+  "display_name": "ContextPilot",
+  "description": "实时监控上下文点阵水位与 200K 费率红线，支持 L0 源头护盾、L1/L2 动态阶段压缩、上下文手术台、SQLite FTS5 可逆归档及 L3 全自动无损交接。",
+  "has_web_ui": true,
+  "agent_permissions": {
+    "allows_user_interactions": true
+  },
+  "ui_config": {
+    "display_name": "ContextPilot",
+    "views": [
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "ContextPilot"
+      }
+    ]
+  }
+}

@@ -1,0 +1,34 @@
+{
+  "name": "context-pilot",
+  "version": "1.6.0",
+  "type": "module",
+  "license": "MIT",
+  "author": "DiXuanAoYi",
+  "description": "Zero-dependency context watermark monitor, L0-L3 tiered shield & archive, A/B benchmark, and clean handoff plugin for Google Antigravity",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/DiXuanAoYi/Gemini-ContextPilot.git"
+  },
+  "homepage": "https://github.com/DiXuanAoYi/Gemini-ContextPilot#readme",
+  "bugs": {
+    "url": "https://github.com/DiXuanAoYi/Gemini-ContextPilot/issues"
+  },
+  "keywords": [
+    "antigravity",
+    "gemini",
+    "context-management",
+    "token-optimization",
+    "mcp",
+    "sqlite-fts5",
+    "kv-cache",
+    "plugin"
+  ],
+  "scripts": {
+    "test": "node test/run-tests.mjs",
+    "install-plugin": "node scripts/install.mjs",
+    "uninstall-plugin": "node scripts/uninstall.mjs"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  }
+}

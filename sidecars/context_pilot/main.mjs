@@ -1,0 +1,749 @@
+import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { platform } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { SidecarApp, Response } from 'sidecar_sdk';
+
+import {
+  loadConfig,
+  saveConfig,
+  resetSessionConfig,
+  hasSessionOverride,
+  loadSessionOverride,
+  inheritSessionConfig,
+  PHASE_PRESETS,
+  PRESET_MAX_TOKENS,
+  parseTokenCeiling,
+} from '../../core/config.mjs';
+import {
+  saveArchive,
+  searchArchives,
+  getArchiveByRef,
+  setBlockOverride,
+  addMemoryItem,
+  listMemoryItems,
+  deleteMemoryItem,
+  getSessionState,
+  updateSessionState,
+  claimAutoHandoff,
+  inheritSessionMemory,
+  recordEvent,
+  listEvents,
+  recordCompactionHistory,
+  listCompactionHistory,
+} from '../../core/archive.mjs';
+import {
+  queryConversationMeta,
+  conversationExists,
+  queryLatestConversationId,
+  readTranscriptUsage,
+  analyzeTranscript,
+  reconcileNativeBreakdown,
+  detectCacheAnomaly,
+  formatModelName,
+} from '../../core/telemetry.mjs';
+import { estimateSessionPricing } from '../../core/pricing.mjs';
+import { checkCeilingAgainstModel } from '../../core/model-limits.mjs';
+import { getLocalUsageSummary, invalidateUsageSummaryCache } from '../../core/usage-summary.mjs';
+import { isAutoHandoffEligible, runAutoHandoff } from '../../core/auto-handoff.mjs';
+import {
+  detectTaskPhase,
+  computeDynamicScore,
+  buildDryRunPlan,
+  buildCheckpointMarkdown,
+  writeCheckpointMarkdown,
+  buildGuidedCompactCommand,
+  buildHandoffBrief,
+  resolveHandoffModel,
+  extractConversationId,
+} from '../../core/policy-engine.mjs';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const OS = platform();
+
+// In-memory lock to avoid concurrent auto-handoffs from fast polling
+const handoffInFlight = new Set();
+
+function spawnClipboardCmd(cmd, args, text) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, { stdio: ['pipe', 'ignore', 'pipe'] });
+    let errText = '';
+    let settled = false;
+    const finish = (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (err) reject(err);
+      else resolve();
+    };
+    const timer = setTimeout(() => {
+      try { child.kill(); } catch {}
+      finish(new Error(`${cmd} timed out`));
+    }, 5000);
+    child.stderr.on('data', (chunk) => { errText += chunk.toString('utf-8'); });
+    child.stdin.on('error', () => {});
+    child.on('error', finish);
+    child.on('close', (code) => {
+      if (code === 0) finish(null);
+      else finish(new Error(errText.trim() || `${cmd} exited with ${code}`));
+    });
+    child.stdin.end(String(text || ''), 'utf-8');
+  });
+}
+
+async function writeClipboardNative(text) {
+  if (OS === 'win32') {
+    // Use PowerShell Set-Clipboard with UTF-8 stdin so Chinese/Emoji never turn into OEM/GBK mojibake
+    return spawnClipboardCmd('powershell.exe', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      "$ProgressPreference='SilentlyContinue'; [Console]::InputEncoding=[System.Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())",
+    ], text);
+  }
+  if (OS === 'darwin') {
+    return spawnClipboardCmd('/usr/bin/pbcopy', [], text);
+  }
+  // Linux: try Wayland (wl-copy) -> X11 (xclip) -> X11 (xsel)
+  const candidates = [
+    ['wl-copy', []],
+    ['xclip', ['-selection', 'clipboard']],
+    ['xsel', ['--clipboard', '--input']],
+  ];
+  let lastErr = null;
+  for (const [cmd, args] of candidates) {
+    try {
+      await spawnClipboardCmd(cmd, args, text);
+      return;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error('No clipboard utility found (wl-copy / xclip / xsel)');
+}
+
+async function performHandoffViaSidecar(app, cid, { title, projectId, analysis, activePhase, lang, maxTokens = 200000, isAuto = false, focusGoal = '', model = '' }) {
+  let pid = projectId || undefined;
+  if (!pid && cid) {
+    try {
+      const remote = await app.getConversationMetadata(cid);
+      const metaEvent = remote?.response?.conversationMetadata || remote?.response?.conversation_metadata;
+      pid = metaEvent?.metadata?.projectId || metaEvent?.metadata?.project_id || undefined;
+    } catch {
+      // ignore metadata fallback error
+    }
+  }
+  const brief = buildHandoffBrief(cid, title, analysis, activePhase, lang, maxTokens, { focusGoal });
+  const handoffModel = resolveHandoffModel(model);
+  const res = await app.startConversation(brief, { model: handoffModel, projectId: pid });
+  const newCid = extractConversationId(res);
+
+  // Inherit parent session's isolated config & pinned memory onto the newly created handoff conversation
+  let migratedMem = 0;
+  if (newCid) {
+    inheritSessionConfig(cid, newCid);
+    migratedMem = inheritSessionMemory(cid, newCid);
+  }
+
+  // ALWAYS persist handoff_done=1 once startConversation has been called, even if SDK omitted newCid
+  updateSessionState(cid, {
+    handoff_done: 1,
+    ...(newCid ? { handoff_new_cid: newCid } : {}),
+    handoff_at: Date.now(),
+  });
+  const memNote = migratedMem > 0 ? `（继承 ${migratedMem} 条锁定记忆）` : '';
+  recordEvent(
+    cid,
+    'L3',
+    newCid
+      ? `${isAuto ? '侧边栏全自动静默触发 L3 无损交接' : '手动触发 L3 无损交接'} → 新会话 ${newCid.slice(0, 8)}${memNote}`
+      : `${isAuto ? '侧边栏全自动静默触发 L3 无损交接' : '手动触发 L3 无损交接'} → 已创建纯净新会话`
+  );
+  return { newConversationId: newCid, projectId: pid || '', migratedMem };
+}
+
+const app = new SidecarApp();
+
+app.page('/', () => new Response(readFileSync(join(__dirname, 'index.html'), 'utf-8'), {
+  contentType: 'text/html; charset=utf-8',
+  headers: { 'Cache-Control': 'no-store' },
+}));
+
+app.api('/styles.css', () => new Response(readFileSync(join(__dirname, 'styles.css'), 'utf-8'), {
+  contentType: 'text/css; charset=utf-8',
+  headers: { 'Cache-Control': 'no-store' },
+}), 'GET');
+
+app.api('/ui-helpers.js', () => new Response(readFileSync(join(__dirname, 'ui-helpers.js'), 'utf-8'), {
+  contentType: 'application/javascript; charset=utf-8',
+  headers: { 'Cache-Control': 'no-store' },
+}), 'GET');
+
+app.api('/app.js', () => new Response(readFileSync(join(__dirname, 'app.js'), 'utf-8'), {
+  contentType: 'application/javascript; charset=utf-8',
+  headers: { 'Cache-Control': 'no-store' },
+}), 'GET');
+
+app.api('/api/state', async (data) => {
+  try {
+  let cid = String(data?.conversationId || '').trim();
+  if (!cid) cid = queryLatestConversationId();
+  const cfg = loadConfig(cid);
+
+  if (!cid) {
+    return {
+      ok: true,
+      empty: true,
+      config: cfg,
+      hasSessionOverride: false,
+      sessionOverrideKeys: [],
+      presetMaxTokens: PRESET_MAX_TOKENS,
+      phasePresets: PHASE_PRESETS,
+    };
+  }
+
+  const meta = queryConversationMeta(cid);
+  const transcript = readTranscriptUsage(cid);
+  const usage = transcript.usage;
+  const totalTokens = usage?.totalTokens || 0;
+  const maxTokens = cfg.maxTokens || 200000;
+  const percent = Math.round((totalTokens / maxTokens) * 1000) / 10;
+  const running = Boolean(meta?.not_fully_idle) || transcript.idleSec < 4;
+  const stepCount = Number(meta?.step_count || usage?.stepIndex || 0);
+
+  let level = 'green';
+  if (percent >= 92) level = 'red';
+  else if (percent >= cfg.l3Pct) level = 'orange';
+  else if (percent >= cfg.l1Pct) level = 'yellow';
+
+  const title =
+    (meta?.title || '').trim() ||
+    (meta?.preview || '').trim().slice(0, 36) ||
+    `Session #${cid.slice(0, 8)}`;
+
+  const analysis = analyzeTranscript(cid, { totalTokensHint: totalTokens });
+  const activePhase = cfg.autoDetectPhase ? detectTaskPhase(analysis) : cfg.phase;
+  let sessionState = getSessionState(cid);
+
+  // Read-only: auto-handoff is executed by POST /api/auto-handoff (never as a side effect of polling)
+  const handoffNewCid = sessionState.handoff_new_cid || '';
+  const autoHandoffPending = isAutoHandoffEligible({
+    cfg, totalTokens, percent, sessionState, running, stepCount,
+    compactedPending: Boolean(usage?.compactedPending),
+  }) && !handoffInFlight.has(cid);
+  const autoHandoffTriggeredNow = false;
+
+  const reconciled = reconcileNativeBreakdown(analysis, usage);
+  const scoredBlocks = reconciled.blocks.map((b) => ({
+    id: b.id,
+    stepIndex: b.stepIndex,
+    age: b.age,
+    category: b.category,
+    title: b.title,
+    snippet: b.snippet,
+    tokens: b.tokens,
+    origTokens: b.origTokens,
+    status: b.status,
+    pinned: b.pinned,
+    immutable: b.immutable,
+    ref: b.ref,
+    score: computeDynamicScore(b, activePhase),
+  }));
+
+  const dryRun = buildDryRunPlan(reconciled.blocks, cfg, percent, activePhase);
+  const guidedCompact = buildGuidedCompactCommand(cid, analysis, cfg, activePhase);
+
+  const turnHistory = Array.isArray(usage?.turnHistory) ? usage.turnHistory : [];
+  const pricing = estimateSessionPricing(turnHistory, {
+    modelFallback: usage?.model || '',
+    currency: cfg.currency || 'CNY',
+  });
+  const cacheAnomaly = detectCacheAnomaly(turnHistory);
+  const modelLimit = checkCeilingAgainstModel(maxTokens, {
+    modelName: usage?.model || '',
+    reportedMaxTokens: usage?.reportedMaxTokens ?? null,
+  });
+
+  const effectiveCategories = reconciled.categories;
+  const topHogs = reconciled.topHogs;
+
+  return {
+    ok: true,
+    empty: false,
+    conversationId: cid,
+    title,
+    model: formatModelName(usage?.model),
+    running,
+    idleSec: transcript.idleSec,
+    totalTokens,
+    inputTokens: usage?.inputTokens || 0,
+    cacheReadTokens: usage?.cacheReadTokens || 0,
+    outputTokens: usage?.outputTokens || 0,
+    thinkingTokens: usage?.thinkingTokens || 0,
+    cacheRatio: usage?.cacheRatio ?? 100,
+    burnRatePerTurn: usage?.burnRatePerTurn || 0,
+    ttftMs: usage?.ttftMs ?? null,
+    tps: usage?.tps ?? null,
+    compactionCount: usage?.compactionCount || 0,
+    compactedPending: Boolean(usage?.compactedPending),
+    telemetrySource: usage?.telemetrySource || 'transcript',
+    turnHistory: turnHistory.slice(-20).map((t) => ({
+      stepIndex: t.stepIndex,
+      totalTokens: t.totalTokens,
+      cacheReadTokens: t.cacheReadTokens,
+      cacheRatio: t.cacheRatio,
+    })),
+    pricing,
+    cacheAnomaly,
+    modelLimit,
+    stepCount,
+    maxTokens,
+    presetMaxTokens: PRESET_MAX_TOKENS,
+    warnPercent: cfg.l3Pct || cfg.warnPercent || 80,
+    percent,
+    level,
+    activePhase,
+    config: cfg,
+    hasSessionOverride: hasSessionOverride(cid),
+    sessionOverrideKeys: Object.keys(loadSessionOverride(cid)),
+    phasePresets: PHASE_PRESETS,
+    categories: effectiveCategories,
+    topHogs,
+    totalSavedTokens: sessionState.total_saved_tokens || 0,
+    handoffDone: Boolean(sessionState.handoff_done || autoHandoffTriggeredNow),
+    handoffNewCid: handoffNewCid || sessionState.handoff_new_cid || '',
+    handoffTargetExists: Boolean((handoffNewCid || sessionState.handoff_new_cid) && conversationExists(handoffNewCid || sessionState.handoff_new_cid)),
+    handoffAt: sessionState.handoff_at || 0,
+    autoHandoffTriggeredNow,
+    autoHandoffPending,
+    blocks: scoredBlocks,
+    dryRun: {
+      targetTier: dryRun.targetTier,
+      totalSaved: dryRun.totalSaved,
+      items: dryRun.items.map(({ block, ...rest }) => rest),
+    },
+    guidedCompact,
+    memoryVault: listMemoryItems(cid, 30),
+    archives: searchArchives('', { conversationId: cid, limit: 25 }),
+    events: listEvents(cid, 25),
+    history: listCompactionHistory(cid, 15),
+  };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Failed to read state' };
+  }
+}, 'GET');
+
+app.api('/api/auto-handoff', async (data) => {
+  try {
+    const cid = String(data?.conversationId || '').trim() || queryLatestConversationId();
+    if (!cid) return { ok: true, triggered: false };
+    const cfg = loadConfig(cid);
+    const meta = queryConversationMeta(cid);
+    const transcript = readTranscriptUsage(cid);
+    const totalTokens = transcript.usage?.totalTokens || 0;
+    const maxTokens = cfg.maxTokens || 200000;
+    const percent = Math.round((totalTokens / maxTokens) * 1000) / 10;
+    const running = Boolean(meta?.not_fully_idle) || transcript.idleSec < 4;
+    const stepCount = Number(meta?.step_count || transcript.usage?.stepIndex || 0);
+    const eligibility = {
+      cfg, totalTokens, percent, sessionState: getSessionState(cid), running, stepCount,
+      compactedPending: Boolean(transcript.usage?.compactedPending),
+    };
+    if (!isAutoHandoffEligible(eligibility)) return { ok: true, triggered: false };
+
+    const analysis = analyzeTranscript(cid, { totalTokensHint: totalTokens });
+    const activePhase = cfg.autoDetectPhase ? detectTaskPhase(analysis) : cfg.phase;
+    const title = (meta?.title || '').trim() || (meta?.preview || '').trim().slice(0, 36) || `Session #${cid.slice(0, 8)}`;
+    const res = await runAutoHandoff({
+      cid, eligibility, totalTokens, percent, inFlight: handoffInFlight,
+      perform: () => performHandoffViaSidecar(app, cid, {
+        title, projectId: meta?.project_id || '', analysis, activePhase, lang: cfg.lang, maxTokens, isAuto: true, model: transcript.usage?.model || '',
+      }),
+    });
+    return { ok: true, ...res };
+  } catch (err) {
+    return { ok: false, error: err?.message || '自动交接失败' };
+  }
+}, 'POST');
+
+app.api('/api/config', async (data) => {
+  try {
+    const raw = { ...(data || {}) };
+    const cid = String(raw.conversationId || '').trim() || queryLatestConversationId();
+    const scope = raw.scope === 'global' || raw.scope === 'session' ? raw.scope : '';
+    delete raw.conversationId;
+    delete raw.scope;
+
+    if (raw.maxTokens !== undefined) {
+      const parsed = parseTokenCeiling(raw.maxTokens);
+      if (parsed === null) {
+        return { ok: false, error: '无效的上下文上限（支持如 200k、500k、1M、320000）' };
+      }
+      raw.maxTokens = parsed;
+    }
+    const saved = saveConfig(raw, { conversationId: cid, scope });
+    // If user switches to L3 auto-handoff while a stale handoff_done lock has no existing target chat, clear the lock
+    if (cid && saved.l3Mode === 'handoff') {
+      const st = getSessionState(cid);
+      if (st.handoff_done && (!st.handoff_new_cid || !conversationExists(st.handoff_new_cid))) {
+        updateSessionState(cid, { handoff_done: 0, handoff_new_cid: '' });
+      }
+    }
+    const appliedScope = scope || (cid && saved.scopeToSession ? 'session' : 'global');
+    return {
+      ok: true,
+      config: saved,
+      scope: appliedScope,
+      hasSessionOverride: hasSessionOverride(cid),
+    };
+  } catch (err) {
+    return { ok: false, error: err?.message || '保存策略失败' };
+  }
+}, 'POST');
+
+app.api('/api/config/reset-session', async (data) => {
+  try {
+    const cid = String(data?.conversationId || '').trim() || queryLatestConversationId();
+    if (!cid) return { ok: false, error: 'No active conversation' };
+    const config = resetSessionConfig(cid);
+    recordEvent(cid, 'CONFIG', '已恢复为全局默认上下文配置');
+    return { ok: true, config, hasSessionOverride: false };
+  } catch (err) {
+    return { ok: false, error: err?.message || '重置会话配置失败' };
+  }
+}, 'POST');
+
+app.api('/api/block-action', async (data) => {
+  try {
+    const cid = String(data?.conversationId || '').trim() || queryLatestConversationId();
+    const blockId = String(data?.blockId || '').trim();
+    const action = String(data?.action || '').trim();
+    if (!cid || !blockId) return { ok: false, error: 'Missing conversationId or blockId' };
+
+    const { usage } = readTranscriptUsage(cid);
+    const analysis = analyzeTranscript(cid, { totalTokensHint: usage?.totalTokens || 0 });
+    const blk = analysis.blocks.find((b) => b.id === blockId);
+
+    if (action === 'pin') {
+      setBlockOverride(cid, blockId, { pinned: true, masked: false });
+      recordEvent(cid, 'PIN', `手术台已锁定块: ${blk?.title || blockId}`);
+    } else if (action === 'unpin') {
+      setBlockOverride(cid, blockId, { pinned: false });
+      recordEvent(cid, 'PIN', `手术台已解锁块: ${blk?.title || blockId}`);
+    } else if (action === 'mask') {
+      let ref = blk?.ref || '';
+      if (blk) {
+        const res = saveArchive({
+          conversationId: cid,
+          tier: 'L1',
+          category: blk.category,
+          title: blk.title,
+          summary: blk.snippet,
+          rawContent: blk.rawContent || blk.snippet,
+          keptText: `[Masked] ${blk.title}`,
+        });
+        ref = res.ref;
+      }
+      setBlockOverride(cid, blockId, { masked: true, pinned: false, ref });
+      recordEvent(cid, 'SURGEON', `手动遮蔽并归档: ${blk?.title || blockId} → ${ref}`);
+    } else if (action === 'restore') {
+      setBlockOverride(cid, blockId, { masked: false });
+      recordEvent(cid, 'RESTORE', `手术台无损恢复块: ${blk?.title || blockId}`);
+    } else {
+      return { ok: false, error: `Unknown action: ${action}` };
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err?.message || '块操作失败' };
+  }
+}, 'POST');
+
+app.api('/api/compact', async (data) => {
+  try {
+    const cid = String(data?.conversationId || '').trim() || queryLatestConversationId();
+    if (!cid) return { ok: false, error: 'No active conversation' };
+
+    const cfg = loadConfig(cid);
+    const tier = String(data?.tier || 'L1');
+    if (tier !== 'L1' && tier !== 'L2') return { ok: false, error: 'Invalid compaction tier' };
+    const { usage } = readTranscriptUsage(cid);
+    const total = usage?.totalTokens || 0;
+    const pct = (total / (cfg.maxTokens || 200000)) * 100;
+    const analysis = analyzeTranscript(cid, { totalTokensHint: total });
+    const activePhase = cfg.autoDetectPhase ? detectTaskPhase(analysis) : cfg.phase;
+    const meta = queryConversationMeta(cid);
+    const title = (meta?.title || '').trim() || `Session #${cid.slice(0, 8)}`;
+
+    const plan = buildDryRunPlan(analysis.blocks, cfg, pct, activePhase);
+    const targets = plan.items.filter((x) =>
+      tier === 'L1' ? x.action === 'MASK' : (x.action === 'MASK' || x.action === 'FOLD')
+    );
+
+    let savedEst = 0;
+    for (const item of targets) {
+      const res = saveArchive({
+        conversationId: cid,
+        tier,
+        category: item.category,
+        title: item.title,
+        summary: item.block.snippet,
+        rawContent: item.block.rawContent || item.block.snippet,
+        keptText: `[${tier}] ${item.title}`,
+      });
+      setBlockOverride(cid, item.id, { masked: true, ref: res.ref });
+      savedEst += item.saved;
+    }
+
+    const cp = writeCheckpointMarkdown(cid, title, analysis, activePhase);
+    recordCompactionHistory({
+      conversationId: cid,
+      tier: `${tier} Manual`,
+      beforeTokens: total,
+      afterTokens: Math.max(0, total - savedEst),
+      savedTokens: savedEst,
+      detail: `手动执行 ${tier} 压缩：归档 ${targets.length} 个低权块并刷新 CHECKPOINT.md`,
+    });
+    recordEvent(cid, tier, `手动执行 ${tier} 压缩：处理 ${targets.length} 个块，释放约 ${(savedEst / 1000).toFixed(1)}K`);
+
+    return { ok: true, affected: targets.length, savedTokens: savedEst, checkpointPath: cp.path };
+  } catch (err) {
+    return { ok: false, error: err?.message || '执行压缩失败' };
+  }
+}, 'POST');
+
+app.api('/api/handoff', async (data) => {
+  const cid = String(data?.conversationId || '').trim() || queryLatestConversationId();
+  if (!cid) return { ok: false, error: 'No active conversation' };
+  if (handoffInFlight.has(cid)) {
+    return { ok: false, error: '交接正在进行中，请勿重复点击' };
+  }
+  handoffInFlight.add(cid);
+  try {
+    const cfg = loadConfig(cid);
+    const lang = data?.lang === 'en' || data?.lang === 'zh' ? data.lang : cfg.lang;
+    const meta = queryConversationMeta(cid);
+    const { usage } = readTranscriptUsage(cid);
+    const total = usage?.totalTokens || 0;
+    const analysis = analyzeTranscript(cid, { totalTokensHint: total });
+    const activePhase = cfg.autoDetectPhase ? detectTaskPhase(analysis) : cfg.phase;
+    const title = (meta?.title || data?.title || '').trim() || `Session #${cid.slice(0, 8)}`;
+
+    const focusGoal = String(data?.focusGoal || '').trim().slice(0, 500);
+    const out = await performHandoffViaSidecar(app, cid, {
+      title,
+      projectId: String(data?.projectId || meta?.project_id || ''),
+      analysis,
+      activePhase,
+      lang,
+      maxTokens: cfg.maxTokens || 200000,
+      isAuto: false,
+      focusGoal,
+      model: usage?.model || '',
+    });
+    recordCompactionHistory({
+      conversationId: cid,
+      tier: 'L3 Manual Handoff',
+      beforeTokens: total,
+      afterTokens: Math.round(total * 0.05),
+      savedTokens: Math.round(total * 0.95),
+      detail: '手动一键创建 0-Token 结构化交接新会话',
+      newConversationId: out.newConversationId || '',
+    });
+    return { ok: true, ...out };
+  } catch (err) {
+    return { ok: false, error: err?.message || '创建交接新对话失败' };
+  } finally {
+    handoffInFlight.delete(cid);
+  }
+}, 'POST');
+
+app.api('/api/copy-compact', async (data) => {
+  try {
+    const rawText = String(data?.text || '/compact').trim() || '/compact';
+    const text = rawText.length > 1048576 ? rawText.slice(0, 1048576) : rawText;
+    await writeClipboardNative(text);
+    return { ok: true, text };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Clipboard write failed' };
+  }
+}, 'POST');
+
+app.api('/api/archive/search', async (data) => {
+  try {
+    const cid = String(data?.conversationId || '').trim() || queryLatestConversationId();
+    const limit = Math.max(1, Math.min(200, Math.floor(Number(data?.limit) || 30)));
+    const rows = searchArchives(String(data?.q || '').slice(0, 300), {
+      conversationId: cid,
+      limit,
+    });
+    return { ok: true, items: rows };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Archive search failed' };
+  }
+}, 'GET');
+
+app.api('/api/archive/ref', async (data) => {
+  try {
+    const cid = String(data?.conversationId || '').trim() || queryLatestConversationId();
+    const rec = getArchiveByRef(String(data?.ref || ''), {
+      startLine: 1,
+      endLine: 400,
+      conversationId: cid,
+    });
+    if (!rec) return { ok: false, error: 'Archive entry not found' };
+    return { ok: true, item: rec };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Failed to read archive entry' };
+  }
+}, 'GET');
+
+app.api('/api/memory/add', async (data) => {
+  try {
+    const cid = String(data?.conversationId || '').trim() || queryLatestConversationId() || 'global';
+    const kind = String(data?.kind || '决策').trim().slice(0, 64) || '决策';
+    const tag = String(data?.tag || '架构').trim().slice(0, 64) || '架构';
+    const content = String(data?.content || '').trim().slice(0, 4000);
+    const res = addMemoryItem(cid, { kind, tag, content });
+    if (!res) return { ok: false, error: 'Memory content cannot be empty' };
+    recordEvent(cid, 'MEMORY', `新增结构化记忆 [${kind}]: ${content.slice(0, 50)}`);
+    return { ok: true, id: res.id };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Failed to add memory' };
+  }
+}, 'POST');
+
+app.api('/api/memory/delete', async (data) => {
+  try {
+    const id = Number(data?.id);
+    if (!Number.isInteger(id) || id <= 0) return { ok: false, error: 'Invalid memory id' };
+    deleteMemoryItem(id, String(data?.conversationId || '').trim());
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Failed to delete memory' };
+  }
+}, 'POST');
+
+app.api('/api/checkpoint', async (data) => {
+  try {
+    const cid = String(data?.conversationId || '').trim() || queryLatestConversationId();
+    if (!cid) return { ok: false, error: 'No active conversation' };
+    const cfg = loadConfig(cid);
+    const meta = queryConversationMeta(cid);
+    const { usage } = readTranscriptUsage(cid);
+    const analysis = analyzeTranscript(cid, { totalTokensHint: usage?.totalTokens || 0 });
+    const activePhase = cfg.autoDetectPhase ? detectTaskPhase(analysis) : cfg.phase;
+    const title = (meta?.title || '').trim() || `Session #${cid.slice(0, 8)}`;
+    const cp = buildCheckpointMarkdown(cid, title, analysis, activePhase);
+    return { ok: true, path: cp.path, markdown: cp.markdown };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Failed to generate CHECKPOINT.md' };
+  }
+}, 'GET');
+
+app.api('/api/usage-summary', async (data) => {
+  try {
+    const cid = String(data?.conversationId || '').trim() || queryLatestConversationId();
+    const cfg = loadConfig(cid);
+    const currency = data?.currency === 'USD' || data?.currency === 'CNY' ? data.currency : (cfg.currency || 'CNY');
+    const warnThreshold = Math.round((cfg.maxTokens || 200000) * (cfg.l3Pct || 80) / 100);
+    if (String(data?.refresh || '') === '1') invalidateUsageSummaryCache();
+    return { ok: true, summary: getLocalUsageSummary({ currency, warnThreshold }) };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Failed to load local usage summary' };
+  }
+}, 'GET');
+
+app.api('/api/ab-create', async (data) => {
+  try {
+    const cid = String(data?.conversationId || '').trim() || queryLatestConversationId();
+    const mode = data?.mode === 'handoff' ? 'handoff' : 'clean';
+    const taskPrompt = String(data?.taskPrompt || '').trim().slice(0, 4000);
+    const cfg = loadConfig(cid);
+    const lang = cfg.lang === 'en' ? 'en' : 'zh';
+    const { usage } = cid ? readTranscriptUsage(cid) : { usage: null };
+    const handoffModel = resolveHandoffModel(usage?.model || '');
+
+    let pid = undefined;
+    if (cid) {
+      try {
+        const remote = await app.getConversationMetadata(cid);
+        const metaEvent = remote?.response?.conversationMetadata || remote?.response?.conversation_metadata;
+        pid = metaEvent?.metadata?.projectId || metaEvent?.metadata?.project_id || undefined;
+      } catch {}
+    }
+
+    let basePrompt = '';
+    let shieldPrompt = '';
+    if (mode === 'handoff' && cid) {
+      const meta = queryConversationMeta(cid);
+      const title = (meta?.title || '').trim() || `Session #${cid.slice(0, 8)}`;
+      const analysis = analyzeTranscript(cid, { totalTokensHint: usage?.totalTokens || 0 });
+      const activePhase = cfg.autoDetectPhase ? detectTaskPhase(analysis) : cfg.phase;
+      const sharedBrief = buildHandoffBrief(cid, title, analysis, activePhase, lang, cfg.maxTokens || 200000, { focusGoal: taskPrompt });
+      basePrompt = (lang === 'en'
+        ? `[ContextPilot A/B Baseline · Shield OFF]\n\n${sharedBrief}`
+        : `[ContextPilot A/B 对照组 · 纯观测无护盾]\n\n${sharedBrief}`);
+      shieldPrompt = (lang === 'en'
+        ? `[ContextPilot A/B Experimental · Shield ON]\n\n${sharedBrief}`
+        : `[ContextPilot A/B 实验组 · 护盾全开]\n\n${sharedBrief}`);
+    } else {
+      basePrompt = taskPrompt
+        ? (lang === 'en' ? `[A/B Baseline · Shield OFF] ${taskPrompt}` : `[A/B 对照组 · 无护盾] ${taskPrompt}`)
+        : (lang === 'en'
+          ? '[ContextPilot A/B Baseline · Shield OFF] This is a clean pure-observation baseline session (all ContextPilot shields bypassed). Reply "Baseline ready" and wait for my benchmark prompt.'
+          : '[ContextPilot A/B 对照组 · 纯观测无护盾] 这是一个用于对照实验的干净会话（ContextPilot 护盾已完全旁路，仅做统计观测）。请回复「对照组已就绪」并等待测试任务。');
+      shieldPrompt = taskPrompt
+        ? (lang === 'en' ? `[A/B Experimental · Shield ON] ${taskPrompt}` : `[A/B 实验组 · 护盾全开] ${taskPrompt}`)
+        : (lang === 'en'
+          ? '[ContextPilot A/B Experimental · Shield ON] This is a clean experimental session with ContextPilot L0-L3 shields enabled. Reply "Experimental ready" and wait for my benchmark prompt.'
+          : '[ContextPilot A/B 实验组 · 护盾全开] 这是一个用于对照实验的干净会话（ContextPilot L0–L3 护盾全开）。请回复「实验组已就绪」并等待测试任务。');
+    }
+
+    const baseRes = await app.startConversation(basePrompt, { model: handoffModel, projectId: pid });
+    const baselineCid = extractConversationId(baseRes);
+    const shieldRes = await app.startConversation(shieldPrompt, { model: handoffModel, projectId: pid });
+    const shieldedCid = extractConversationId(shieldRes);
+
+    if (!baselineCid || !shieldedCid) {
+      return { ok: false, error: lang === 'en' ? 'Failed to create both A/B conversations' : '创建 A/B 双对照会话失败' };
+    }
+
+    saveConfig({
+      benchmarkRole: 'baseline',
+      l0Enabled: false,
+      readShield: false,
+      l0DedupReads: false,
+      l1Enabled: false,
+      l2Enabled: false,
+      l3Enabled: false,
+      autoSilent: false,
+    }, { conversationId: baselineCid, scope: 'session' });
+
+    saveConfig({
+      benchmarkRole: 'shielded',
+      l0Enabled: true,
+      readShield: true,
+      l0DedupReads: true,
+      l1Enabled: true,
+      l2Enabled: true,
+      l3Enabled: true,
+      autoSilent: true,
+    }, { conversationId: shieldedCid, scope: 'session' });
+
+    if (mode === 'handoff' && cid) {
+      inheritSessionMemory(cid, shieldedCid);
+      inheritSessionMemory(cid, baselineCid);
+    }
+
+    invalidateUsageSummaryCache();
+    if (cid) {
+      recordEvent(cid, 'AB', `已创建 A/B 对照实验（${mode === 'handoff' ? '同起点无损交接' : '双干净会话'}）：对照组 ${baselineCid.slice(0, 8)} vs 实验组 ${shieldedCid.slice(0, 8)}`);
+    }
+    return { ok: true, baselineCid, shieldedCid, mode };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Failed to create A/B benchmark pair' };
+  }
+}, 'POST');
+
+app.run();

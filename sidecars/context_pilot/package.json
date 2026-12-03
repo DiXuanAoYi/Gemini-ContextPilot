@@ -1,0 +1,6 @@
+{
+  "name": "context_pilot_sidecar",
+  "version": "1.6.0",
+  "type": "module",
+  "description": "Native Antigravity sidecar UI for ContextPilot"
+}

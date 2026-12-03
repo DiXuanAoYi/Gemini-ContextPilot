@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "context_pilot": {
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/server/mcp-server.mjs"],
+      "env": {
+        "PLUGIN_ROOT": "${PLUGIN_ROOT}",
+        "PLUGIN_DATA": "${PLUGIN_DATA}"
+      }
+    }
+  }
+}

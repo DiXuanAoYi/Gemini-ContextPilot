@@ -1,2 +1,90 @@
-# Gemini-ContextPilot-
-Gemini ContextPilot · 上下文领航员
+# ContextPilot · 上下文领航员
+
+<p align="center">
+  <strong>专为 Google Antigravity 2.0 打造的零依赖、全自动上下文治理插件</strong><br/>
+  上下文水位监控 · L0–L3 分层压缩 · SQLite FTS5 可逆归档 · A/B 护盾对照实验 · 无损交接
+</p>
+
+<p align="center">
+  <a href="./README.en.md">English</a> ·
+  <a href="https://github.com/DiXuanAoYi/Gemini-ContextPilot/releases">Releases</a> ·
+  <a href="./CHANGELOG.md">Changelog</a> ·
+  <a href="./LICENSE">MIT License</a>
+</p>
+
+---
+
+## 核心特性
+
+1. **实时侧边栏水位仪（Native Sidecar `aux_pane`）**
+   - 直接只读本地原生 `conversations/<id>.db` 与 `transcript.jsonl`（基于 Node 内置 `node:sqlite`，**零第三方 npm 依赖**，0 模型 Token 消耗）。
+   - 默认 **`200K`** 费率红线基准，支持一键循环 **`200K / 500K / 1M`** 及自定义上限（`10K–10M`），自动校验模型物理上下文硬上限。
+   - **10×10 交互式分类点阵图**（System / MCP / Summary / Chat / Files / Tools / Pinned）、KV-Cache 命中率与短间隔掉缓存异常告警、参考费用估算（CNY/USD 一键切换）与 Token 趋势迷你折线图。
+   - 自动适配宿主深/浅色主题高对比度配色，内置**完整中/英文一键切换**。
+
+2. **近 7 天多会话用量总览 & 纯观测 A/B 对照实验（v1.6.0）**
+   - **护盾 A/B 对比（方案 C 内容构成堆叠）**：并排对比「对照组（无护盾）」与「实验组（护盾全开）」的平均水位及系统/对话/文件/工具输出占比，内置「🧪 开双干净对照」「🔀 同起点交接对照」一键发车与任意两会话 1v1 对比；对照组通过 `benchmarkRole: 'baseline'` 100% 旁路所有 Hook，与未装插件完全等价。
+   - **每日额度 & 调用量（方案 B 会话堆叠）**：每日柱状图按 **Top 1 / Top 2 / Top 3 会话 + 其他** 堆叠着色，叠加每日总额度折线，悬停明细直看各会话占比。
+   - **水位 & 计费构成（方案 A 计费等效权重堆叠）**：按 **缓存 `0.1x` / 新输入 `1x` / 输出 `5x`** 堆叠展示真实付费构成，叠加日均上下文水位折线与红色警戒虚线。
+
+3. **L0 事前真压缩护盾（默认开启，0 LLM 成本）**
+   - **命令输出护盾**：通过 `PreToolUse` Hook (`overwrite`) 在工具执行前拦截大输出开发命令（测试运行器、`git diff`、`rg/grep`、`find/tree`、`docker/kubectl logs`、`curl` 等），保留 100% 报错与关键摘要，完整原文无损写入本地 **SQLite FTS5** 并返回 `ref#xxxx`。
+   - **大文件读护盾 & 重复全量读事前拦截**：未指定范围或超过 `readShieldMaxLines`（默认 400 行）的 `read_file` / `view_file` 自动限行放行；追踪文件 SHA-256 指纹，未变更文件的重复全量读自动收束为前 30 行。
+
+4. **动态阶段归档层与 L3 全自动清零（L1/L2 + L3）**
+   - **4 套动态任务阶段策略**（深度探索 Research / 核心编码 Coding / 故障排查 Debugging / 架构评审 Review），支持自动识别或手动切换。
+   - **L1/L2 静默归档与检查点**：0 额外提示注入，自动归档陈旧低权块并持续维护 `CHECKPOINT.md`。
+   - **L3 高水位无损交接（真清零）**：触及红线时自动封装 Pin 不变量、修改文件与 FTS5 索引，创建 **0-Token 纯净新会话**（支持分支聚焦目标），并自动继承当前会话的隔离配置与工作记忆。
+
+5. **上下文手术台 & 5 个零依赖 MCP 工具**
+   - 手术台支持按 **Token ↓ / 保留分 ↑ / 最新 ↓** 排序与状态筛选，单块 **Pin 锁定 / Mask 遮蔽 / Restore 无损恢复**。
+   - 内置 5 个 MCP 工具：`context_pilot_status`、`context_pilot_search_archive`、`context_pilot_restore_ref`、`context_pilot_pin_memory`、`context_pilot_compact_handoff`。
+
+---
+
+## 分层治理边界（诚实声明）
+
+| 层级 | 时机 | 性质 |
+| :--- | :--- | :--- |
+| **L0 命令护盾 + 读文件护盾 + 重复读拦截** | 工具执行前（`PreToolUse overwrite`） | **真压缩**：大输出与大文件源头不进上下文 |
+| **L1 / L2 滚动归档与检查点** | 水位到达后 | **静默归档**：无损归档 FTS5 与写 `CHECKPOINT.md`，不改写宿主已发送历史 |
+| **L3 无损交接** | 高水位（默认 80% / 200K 红线） | **真清零**：开启 0-Token 纯净新会话并继承配置与记忆 |
+
+---
+
+## 环境要求与快速安装
+
+- **前置要求**：Google Antigravity 2.0+、**Node.js ≥ 22.5.0**（使用内置 `node:sqlite`，无需 `npm install`）
+- **支持平台**：Windows / macOS / Linux（剪贴板自动适配 PowerShell UTF-8 / `pbcopy` / `wl-copy` / `xclip` / `xsel`）
+
+```bash
+# 1. 克隆仓库
+git clone https://github.com/DiXuanAoYi/Gemini-ContextPilot.git
+cd Gemini-ContextPilot
+
+# 2. 运行自动化测试套件（23 项测试，全隔离零副作用）
+npm test
+
+# 3. 一键安装到 ~/.gemini/config/plugins/context-pilot
+npm run install-plugin
+```
+
+安装完成后，在 Antigravity 的 **Plugins Manager** 中启用 `ContextPilot` 即可在侧边栏打开。
+
+如需卸载：
+
+```bash
+npm run uninstall-plugin
+```
+
+---
+
+## 会话隔离与隐私说明
+
+- **完全本地运行**：零云端上报、零外部依赖，所有归档与配置仅存储在 `~/.gemini/antigravity/plugin_data/context-pilot/`。
+- **两层配置隔离**：全局默认 `config.json` + 每会话独立覆写 `session-configs/<id>.json`；默认「仅对当前会话生效」，互不干扰。
+- **自动保留策略**：`SessionStart` 时自动清理 30 天前或超出 5000 条的旧归档；Pin 锁定的工作记忆永久保留。
+
+## License
+
+[MIT](./LICENSE) © DiXuanAoYi / ContextPilot
