@@ -939,7 +939,7 @@ function render(data) {
       overNotice.classList.remove('hidden');
       el('overLimitNoticeText').textContent = info.text;
       const actBtn = el('overLimitActionBtn');
-      actBtn.textContent = info.cta;
+      if (!actBtn.classList.contains('copied')) actBtn.textContent = info.cta;
       actBtn.onclick = () => {
         if (info.action === 'copy-compact') doCopyText('/compact', actBtn);
         else doHandoff();

@@ -252,8 +252,11 @@ html, body {
   padding: 3px 8px;
   border-radius: 6px;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .max-chip:hover, .chip-btn:hover { background: var(--chip-hover); border-color: var(--accent); }
+.chip-btn.copied { border-color: var(--ok-fg); color: var(--ok-fg); }
 .max-edit-btn {
   border: 1px solid var(--card-border);
   background: var(--chip-bg);
@@ -350,6 +353,7 @@ html, body {
   border-radius: 8px;
   cursor: pointer;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 .btn-ghost:hover { background: var(--chip-hover); border-color: var(--accent); }
 .btn-ghost.copied { border-color: var(--ok-fg); color: var(--ok-fg); }
@@ -514,6 +518,10 @@ html, body {
   background: var(--pill-orange-bg);
   color: var(--pill-orange-fg);
   border: 1px solid rgba(251, 146, 60, 0.45);
+}
+.limit-warn > span {
+  flex: 1;
+  min-width: 0;
 }
 
 .spark-wrap {

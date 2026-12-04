@@ -423,8 +423,8 @@ await test('PreInvocation hook auto-triggers silent L3 clean handoff via Convers
       child.stdin.end(input);
     });
 
-    // Give MOCK_CID an isolated session ceiling (220K) so we also verify Option A inheritance onto new-clean-cid-999
-    saveConfig({ maxTokens: 220000, l3Pct: 80 }, { conversationId: MOCK_CID, scope: 'session' });
+    // Give MOCK_CID an isolated session ceiling (220K) + explicit handoff mode so we also verify Option A inheritance onto new-clean-cid-999
+    saveConfig({ maxTokens: 220000, l3Pct: 80, l3Mode: 'handoff' }, { conversationId: MOCK_CID, scope: 'session' });
 
     const out = await runHookAsync({
       ANTIGRAVITY_LS_ADDRESS: `127.0.0.1:${port}`,
@@ -567,7 +567,7 @@ await test('Archive refs are 8-hex unique, retention prunes old rows, memory del
   getDb().prepare('UPDATE archives SET created_at = ? WHERE ref = ?').run(Date.now() - 90 * 86400000, old.ref);
   assert.ok(pruneArchives({ maxAgeDays: 30, maxRows: 5000 }) >= 1);
   assert.equal(getArchiveByRef(old.ref), null);
-  assert.equal(searchArchives('ancient-unique-token').length, 0);
+  assert.equal(searchArchives('ancient-unique-token', { conversationId: 'conv-ref' }).length, 0);
 
   const m = addMemoryItem('conv-mem-a', { content: 'isolated invariant' });
   deleteMemoryItem(m.id, 'conv-mem-b'); // another session must not be able to delete it
