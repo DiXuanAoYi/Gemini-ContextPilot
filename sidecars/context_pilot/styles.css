@@ -1,5 +1,7 @@
 html[data-theme="dark"] {
+  color-scheme: dark;
   --page-bg: #0f1218;
+  --dropdown-shadow: 0 10px 28px rgba(0, 0, 0, 0.52);
   --card-bg: #171c25;
   --card-border: #2a3242;
   --inner-bg: #12161f;
@@ -48,7 +50,9 @@ html[data-theme="dark"] {
 }
 
 html[data-theme="light"] {
+  color-scheme: light;
   --page-bg: #f8fafc;
+  --dropdown-shadow: 0 10px 24px rgba(15, 23, 42, 0.14);
   --card-bg: #ffffff;
   --card-border: #e2e8f0;
   --inner-bg: #f1f5f9;
@@ -576,21 +580,166 @@ button.cost-chip:hover {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px 8px;
   margin-top: 7px;
   padding: 5px 8px;
   border-radius: 7px;
-  background: var(--surface-subtle, rgba(148, 163, 184, 0.08));
-  border: 1px solid var(--border);
+  background: var(--inner-bg);
+  border: 1px solid var(--card-border);
 }
-.model-select {
-  background: var(--bg);
-  color: var(--fg);
-  border: 1px solid var(--border);
+.handoff-row-lbl {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.handoff-pickers {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+.cp-dropdown {
+  position: relative;
+  min-width: 0;
+  width: 100%;
+}
+.cp-dropdown-trigger {
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  background: var(--card-bg);
+  color: var(--text-primary);
+  border: 1px solid var(--card-border);
   border-radius: 6px;
-  padding: 3px 8px;
+  padding: 4px 8px;
   font-size: 11.5px;
+  line-height: 1.3;
   cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+  text-align: left;
+}
+.cp-dropdown-trigger:hover {
+  background: var(--chip-hover);
+  border-color: var(--text-muted);
+}
+.cp-dropdown.is-open .cp-dropdown-trigger,
+.cp-dropdown-trigger:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+}
+.cp-dropdown-val {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+}
+.cp-dropdown-caret {
+  font-size: 10px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+  transition: transform 150ms ease;
+}
+.cp-dropdown.is-open .cp-dropdown-caret {
+  transform: rotate(180deg);
+  color: var(--accent);
+}
+.cp-dropdown-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  min-width: 100%;
+  width: max-content;
+  max-width: 240px;
+  max-height: 260px;
+  overflow-y: auto;
+  z-index: 120;
+  background: var(--card-bg);
+  color: var(--text-primary);
+  border: 1px solid var(--card-border);
+  border-radius: 8px;
+  padding: 4px;
+  box-shadow: var(--dropdown-shadow);
+}
+.cp-dropdown-menu.open-up {
+  top: auto;
+  bottom: calc(100% + 4px);
+}
+.cp-dropdown-group {
+  padding: 5px 8px 3px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-muted);
+  user-select: none;
+}
+.cp-dropdown-group + .cp-dropdown-group,
+.cp-dropdown-opt + .cp-dropdown-group {
+  margin-top: 3px;
+  border-top: 1px solid var(--card-border);
+  padding-top: 6px;
+}
+.cp-dropdown-opt {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  border-radius: 5px;
+  padding: 5px 8px;
+  font-size: 11.5px;
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+.cp-dropdown-opt:hover:not(.is-disabled) {
+  background: var(--chip-hover);
+}
+.cp-dropdown-opt.is-selected {
+  background: var(--chip-bg);
+  color: var(--accent);
+  font-weight: 600;
+}
+.cp-dropdown-opt.is-disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.cp-opt-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cp-opt-check {
+  width: 12px;
+  font-size: 11px;
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.cp-opt-badge {
+  font-size: 9.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--inner-bg);
+  color: var(--text-muted);
+  border: 1px solid var(--card-border);
+  flex-shrink: 0;
+}
+select option,
+select optgroup {
+  background-color: var(--card-bg);
+  color: var(--text-primary);
 }
 .cache-guard-banner {
   display: flex;
@@ -606,12 +755,12 @@ button.cost-chip:hover {
 .cache-guard-banner.is-shatter {
   background: rgba(244, 63, 94, 0.14);
   border: 1px solid rgba(244, 63, 94, 0.45);
-  color: var(--fg);
+  color: var(--text-primary);
 }
 .cache-guard-banner.is-ttl {
   background: rgba(245, 158, 11, 0.13);
   border: 1px solid rgba(245, 158, 11, 0.42);
-  color: var(--fg);
+  color: var(--text-primary);
 }
 .cache-guard-text {
   flex: 1;
@@ -630,14 +779,14 @@ button.cost-chip:hover {
 .icon-dismiss-btn {
   border: none;
   background: transparent;
-  color: var(--muted);
+  color: var(--text-muted);
   cursor: pointer;
   font-size: 12px;
   padding: 2px 4px;
   border-radius: 4px;
 }
 .icon-dismiss-btn:hover {
-  color: var(--fg);
+  color: var(--text-primary);
   background: rgba(148, 163, 184, 0.16);
 }
 .hog-list {

@@ -46,6 +46,7 @@ import {
 } from '../../core/telemetry.mjs';
 import { estimateSessionPricing } from '../../core/pricing.mjs';
 import { checkCeilingAgainstModel } from '../../core/model-limits.mjs';
+import { discoverLocalModels } from '../../core/model-discovery.mjs';
 import { getLocalUsageSummary, invalidateUsageSummaryCache } from '../../core/usage-summary.mjs';
 import { isAutoHandoffEligible, runAutoHandoff } from '../../core/auto-handoff.mjs';
 import {
@@ -57,6 +58,8 @@ import {
   buildGuidedCompactCommand,
   buildHandoffBrief,
   resolveHandoffModel,
+  resolveHandoffTargetModel,
+  resolveHandoffTierFallback,
   extractConversationId,
 } from '../../core/policy-engine.mjs';
 
@@ -124,7 +127,7 @@ async function writeClipboardNative(text) {
   throw lastErr || new Error('No clipboard utility found (wl-copy / xclip / xsel)');
 }
 
-async function performHandoffViaSidecar(app, cid, { title, projectId, analysis, activePhase, lang, maxTokens = 200000, isAuto = false, focusGoal = '', model = '' }) {
+async function performHandoffViaSidecar(app, cid, { title, projectId, analysis, activePhase, lang, maxTokens = 200000, isAuto = false, focusGoal = '', model = '', thinkingEffort = 'auto', currentModel = '' }) {
   let pid = projectId || undefined;
   if (!pid && cid) {
     try {
@@ -136,8 +139,20 @@ async function performHandoffViaSidecar(app, cid, { title, projectId, analysis, 
     }
   }
   const brief = buildHandoffBrief(cid, title, analysis, activePhase, lang, maxTokens, { focusGoal });
-  const handoffModel = resolveHandoffModel(model);
-  const res = await app.startConversation(brief, { model: handoffModel, projectId: pid });
+  let handoffModel = resolveHandoffTargetModel(model, thinkingEffort, currentModel);
+  let res;
+  try {
+    res = await app.startConversation(brief, { model: handoffModel, projectId: pid });
+  } catch (firstErr) {
+    const fallbackTier = resolveHandoffTierFallback(handoffModel);
+    if (fallbackTier !== handoffModel) {
+      recordEvent(cid, 'L3', `目标模型 ${handoffModel} 启动受限，已自动回退为 ${fallbackTier} 档位`);
+      handoffModel = fallbackTier;
+      res = await app.startConversation(brief, { model: handoffModel, projectId: pid });
+    } else {
+      throw firstErr;
+    }
+  }
   const newCid = extractConversationId(res);
 
   // Inherit parent session's isolated config & pinned memory onto the newly created handoff conversation
@@ -280,6 +295,8 @@ app.api('/api/state', async (data) => {
     conversationId: cid,
     title,
     model: formatModelName(usage?.model),
+    rawModel: usage?.model || '',
+    availableModels: discoverLocalModels({ currentModel: usage?.model || '' }),
     running,
     idleSec: transcript.idleSec,
     totalTokens,
@@ -537,10 +554,11 @@ app.api('/api/handoff', async (data) => {
     const title = (meta?.title || data?.title || '').trim() || `Session #${cid.slice(0, 8)}`;
 
     const focusGoal = String(data?.focusGoal || '').trim().slice(0, 500);
-    const rawTargetModel = String(data?.targetModel || '').trim().toLowerCase();
-    const targetModel = (rawTargetModel === 'pro' || rawTargetModel === 'flash' || rawTargetModel === 'flash_lite')
-      ? rawTargetModel
-      : '';
+    const rawTargetModel = String(data?.targetModel || 'same').trim().toLowerCase().slice(0, 64);
+    const rawEffort = String(data?.thinkingEffort || 'auto').trim().toLowerCase().slice(0, 16);
+    const targetModel = /^[a-z0-9_.-]+$/.test(rawTargetModel) ? rawTargetModel : 'same';
+    const thinkingEffort = ['auto', 'low', 'medium', 'high', 'xhigh'].includes(rawEffort) ? rawEffort : 'auto';
+    const resolvedModelLabel = resolveHandoffTargetModel(targetModel, thinkingEffort, usage?.model || '');
     const out = await performHandoffViaSidecar(app, cid, {
       title,
       projectId: String(data?.projectId || meta?.project_id || ''),
@@ -550,18 +568,21 @@ app.api('/api/handoff', async (data) => {
       maxTokens: cfg.maxTokens || 200000,
       isAuto: false,
       focusGoal,
-      model: targetModel || (usage?.model || ''),
+      model: targetModel,
+      thinkingEffort,
+      currentModel: usage?.model || '',
     });
+    const effortNote = thinkingEffort !== 'auto' ? ` · 思考强度 ${thinkingEffort}` : '';
     recordCompactionHistory({
       conversationId: cid,
       tier: 'L3 Manual Handoff',
       beforeTokens: total,
       afterTokens: Math.round(total * 0.05),
       savedTokens: Math.round(total * 0.95),
-      detail: '手动一键创建 0-Token 结构化交接新会话',
+      detail: `手动无损交接 → ${resolvedModelLabel}${effortNote}`,
       newConversationId: out.newConversationId || '',
     });
-    return { ok: true, ...out };
+    return { ok: true, resolvedModel: resolvedModelLabel, thinkingEffort, ...out };
   } catch (err) {
     return { ok: false, error: err?.message || '创建交接新对话失败' };
   } finally {

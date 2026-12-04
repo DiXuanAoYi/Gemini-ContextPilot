@@ -418,6 +418,241 @@ function applyLangTexts() {
   if (el('scopeConfirmBody')) el('scopeConfirmBody').innerHTML = dict.scopeConfirmBody;
   if (el('scopeConfirmCancel')) el('scopeConfirmCancel').textContent = dict.scopeConfirmCancel;
   if (el('scopeConfirmOk')) el('scopeConfirmOk').textContent = dict.scopeConfirmOk;
+  renderHandoffPickers();
+}
+
+const HANDOFF_EFFORT_OPTIONS = [
+  { value: 'auto',   zh: '默认强度', en: 'Default', shortZh: '默认', shortEn: 'Auto',  badge: 'Auto' },
+  { value: 'low',    zh: '低 (Low)',    en: 'Low',     shortZh: '低',   shortEn: 'Low',   badge: 'Low' },
+  { value: 'medium', zh: '中 (Medium)', en: 'Medium',  shortZh: '中',   shortEn: 'Med',   badge: 'Med' },
+  { value: 'high',   zh: '高 (High)',   en: 'High',    shortZh: '高',   shortEn: 'High',  badge: 'High' },
+  { value: 'xhigh',  zh: '极高 (XHigh)', en: 'XHigh',  shortZh: '极高', shortEn: 'XHigh', badge: 'XHigh' },
+];
+
+const FAMILY_LABELS = {
+  Gemini: { zh: 'Gemini 系列', en: 'Gemini' },
+  Claude: { zh: 'Claude 系列', en: 'Claude' },
+  OpenAI: { zh: 'OpenAI 系列', en: 'OpenAI' },
+  Other:  { zh: '其他模型',   en: 'Other Models' },
+};
+
+let discoveredModels = [];
+let lastDiscoveredModelsSig = '';
+let handoffTargetModel = (() => {
+  try {
+    const saved = localStorage.getItem('cp_handoff_model') || 'same';
+    if (saved === 'pro' || saved === 'flash' || saved === 'flash_lite') return 'same';
+    return saved || 'same';
+  } catch { return 'same'; }
+})();
+
+let handoffThinkingEffort = (() => {
+  try {
+    const saved = localStorage.getItem('cp_handoff_effort') || 'auto';
+    return HANDOFF_EFFORT_OPTIONS.some((o) => o.value === saved) ? saved : 'auto';
+  } catch { return 'auto'; }
+})();
+
+function getSameModelOption() {
+  return {
+    value: 'same',
+    zh: '保持当前模型',
+    en: 'Keep current',
+    badge: '',
+    efforts: ['auto', 'low', 'medium', 'high', 'xhigh'],
+  };
+}
+
+function getActiveHandoffModelMap() {
+  const map = new Map();
+  map.set('same', getSameModelOption());
+  for (const m of discoveredModels) {
+    if (!m || !m.value) continue;
+    map.set(m.value, {
+      value: m.value,
+      zh: m.label || m.value,
+      en: m.label || m.value,
+      family: m.family || 'Other',
+      badge: m.badge || '',
+      efforts: Array.isArray(m.efforts) && m.efforts.length
+        ? m.efforts
+        : ['auto', 'low', 'medium', 'high', 'xhigh'],
+    });
+  }
+  return map;
+}
+
+function updateDiscoveredModels(list) {
+  const arr = Array.isArray(list) ? list : [];
+  const sig = arr.map((m) => `${m.value}:${(m.efforts || []).join(',')}`).join('|');
+  if (sig === lastDiscoveredModelsSig) return;
+  lastDiscoveredModelsSig = sig;
+  discoveredModels = arr;
+  renderHandoffPickers();
+}
+
+function closeAllHandoffDropdowns() {
+  for (const id of ['handoffModelDropdown', 'handoffEffortDropdown']) {
+    const box = el(id);
+    if (!box) continue;
+    box.classList.remove('is-open');
+    const trig = box.querySelector('.cp-dropdown-trigger');
+    const menu = box.querySelector('.cp-dropdown-menu');
+    if (trig) trig.setAttribute('aria-expanded', 'false');
+    if (menu) menu.classList.add('hidden');
+  }
+}
+
+function toggleHandoffDropdown(boxId) {
+  const box = el(boxId);
+  if (!box) return;
+  const wasOpen = box.classList.contains('is-open');
+  closeAllHandoffDropdowns();
+  if (wasOpen) return;
+  const trig = box.querySelector('.cp-dropdown-trigger');
+  const menu = box.querySelector('.cp-dropdown-menu');
+  if (!trig || !menu) return;
+  box.classList.add('is-open');
+  trig.setAttribute('aria-expanded', 'true');
+  menu.classList.remove('hidden', 'open-up');
+  const rect = trig.getBoundingClientRect();
+  const spaceBelow = window.innerHeight - rect.bottom;
+  if (spaceBelow < 210 && rect.top > spaceBelow) {
+    menu.classList.add('open-up');
+  }
+}
+
+function renderHandoffPickers() {
+  const modelBox = el('handoffModelDropdown');
+  const modelValEl = el('handoffModelVal');
+  const modelMenu = el('handoffModelMenu');
+  const effortBox = el('handoffEffortDropdown');
+  const effortValEl = el('handoffEffortVal');
+  const effortMenu = el('handoffEffortMenu');
+  if (!modelBox || !effortBox) return;
+
+  const isEn = currentLang === 'en';
+  const modelMap = getActiveHandoffModelMap();
+  if (discoveredModels.length && !modelMap.has(handoffTargetModel)) {
+    handoffTargetModel = 'same';
+    try { localStorage.setItem('cp_handoff_model', 'same'); } catch {}
+  }
+
+  const selectedModel = modelMap.get(handoffTargetModel) || getSameModelOption();
+  const allowedEfforts = selectedModel.efforts || ['auto', 'low', 'medium', 'high', 'xhigh'];
+  if (!allowedEfforts.includes(handoffThinkingEffort)) {
+    handoffThinkingEffort = 'auto';
+    try { localStorage.setItem('cp_handoff_effort', 'auto'); } catch {}
+  }
+
+  modelBox.dataset.value = handoffTargetModel;
+  modelValEl.textContent = isEn ? selectedModel.en : selectedModel.zh;
+
+  const sameOpt = getSameModelOption();
+  const sameSel = handoffTargetModel === 'same';
+  const modelHtml = [
+    `<div class="cp-dropdown-group">${isEn ? 'Current Session' : '当前会话'}</div>`,
+    `<button type="button" class="cp-dropdown-opt${sameSel ? ' is-selected' : ''}" role="option" aria-selected="${sameSel}" data-val="same">` +
+      `<span class="cp-opt-main"><span class="cp-opt-check">${sameSel ? '✓' : ''}</span><span>${isEn ? sameOpt.en : sameOpt.zh}</span></span>` +
+    `</button>`,
+  ];
+
+  // Group auto-discovered local models by family
+  const grouped = new Map();
+  for (const m of discoveredModels) {
+    const fam = m.family || 'Other';
+    if (!grouped.has(fam)) grouped.set(fam, []);
+    grouped.get(fam).push(m);
+  }
+  for (const [fam, items] of grouped.entries()) {
+    const famLbl = FAMILY_LABELS[fam] || { zh: fam, en: fam };
+    modelHtml.push(`<div class="cp-dropdown-group">${isEn ? famLbl.en : famLbl.zh}</div>`);
+    for (const item of items) {
+      const sel = item.value === handoffTargetModel;
+      const badge = item.badge ? `<span class="cp-opt-badge">${item.badge}</span>` : '';
+      modelHtml.push(
+        `<button type="button" class="cp-dropdown-opt${sel ? ' is-selected' : ''}" role="option" aria-selected="${sel}" data-val="${item.value}">` +
+          `<span class="cp-opt-main"><span class="cp-opt-check">${sel ? '✓' : ''}</span><span>${item.label || item.value}</span></span>` +
+          badge +
+        `</button>`
+      );
+    }
+  }
+  if (!discoveredModels.length) {
+    modelHtml.push(`<div class="cp-dropdown-group">${isEn ? 'Scanning local models…' : '正在识别本机模型…'}</div>`);
+  }
+  modelMenu.innerHTML = modelHtml.join('');
+
+  const selectedEffort = HANDOFF_EFFORT_OPTIONS.find((o) => o.value === handoffThinkingEffort) || HANDOFF_EFFORT_OPTIONS[0];
+  effortBox.dataset.value = handoffThinkingEffort;
+  effortValEl.textContent = isEn
+    ? `Think: ${selectedEffort.shortEn}`
+    : `思考: ${selectedEffort.shortZh}`;
+
+  const effortHtml = [
+    `<div class="cp-dropdown-group">${isEn ? 'Thinking Strength' : '思考强度'}</div>`,
+  ];
+  for (const opt of HANDOFF_EFFORT_OPTIONS) {
+    const enabled = allowedEfforts.includes(opt.value);
+    const sel = opt.value === handoffThinkingEffort;
+    effortHtml.push(
+      `<button type="button" class="cp-dropdown-opt${sel ? ' is-selected' : ''}${enabled ? '' : ' is-disabled'}" role="option" aria-selected="${sel}" ${enabled ? '' : 'disabled'} data-val="${opt.value}">` +
+        `<span class="cp-opt-main"><span class="cp-opt-check">${sel ? '✓' : ''}</span><span>${isEn ? opt.en : opt.zh}</span></span>` +
+        `<span class="cp-opt-badge">${opt.badge}</span>` +
+      `</button>`
+    );
+  }
+  effortMenu.innerHTML = effortHtml.join('');
+}
+
+let handoffPickersInitialized = false;
+
+function initHandoffPickers() {
+  if (handoffPickersInitialized) {
+    renderHandoffPickers();
+    return;
+  }
+  const modelTrig = el('handoffModelTrigger');
+  const modelMenu = el('handoffModelMenu');
+  const effortTrig = el('handoffEffortTrigger');
+  const effortMenu = el('handoffEffortMenu');
+  if (!modelTrig || !effortTrig) return;
+  handoffPickersInitialized = true;
+
+  modelTrig.addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleHandoffDropdown('handoffModelDropdown');
+  });
+  effortTrig.addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleHandoffDropdown('handoffEffortDropdown');
+  });
+
+  modelMenu.addEventListener('click', (e) => {
+    const btn = e.target.closest('.cp-dropdown-opt');
+    if (!btn || btn.disabled) return;
+    handoffTargetModel = btn.dataset.val || 'same';
+    try { localStorage.setItem('cp_handoff_model', handoffTargetModel); } catch {}
+    renderHandoffPickers();
+    closeAllHandoffDropdowns();
+  });
+
+  effortMenu.addEventListener('click', (e) => {
+    const btn = e.target.closest('.cp-dropdown-opt');
+    if (!btn || btn.disabled) return;
+    handoffThinkingEffort = btn.dataset.val || 'auto';
+    try { localStorage.setItem('cp_handoff_effort', handoffThinkingEffort); } catch {}
+    renderHandoffPickers();
+    closeAllHandoffDropdowns();
+  });
+
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('.cp-dropdown')) closeAllHandoffDropdowns();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeAllHandoffDropdowns();
+  });
+  renderHandoffPickers();
 }
 
 function render(data) {
@@ -428,6 +663,9 @@ function render(data) {
     highlightCat = null;
   }
   currentState = data;
+  if (Array.isArray(data.availableModels)) {
+    updateDiscoveredModels(data.availableModels);
+  }
   syncTheme();
 
   if (data.config?.lang && data.config.lang !== currentLang) {
@@ -1147,21 +1385,23 @@ async function doHandoff() {
   btn.disabled = true;
   setHint(tr('正在提炼 CHECKPOINT 并创建 0-Token 新对话…', 'Building CHECKPOINT & creating 0-Token handoff chat…'), '', 5000);
   const focusGoal = el('branchGoalInput') ? el('branchGoalInput').value.trim() : '';
-  const targetModel = el('handoffModelSelect') ? el('handoffModelSelect').value : 'same';
+  const targetModel = handoffTargetModel || 'same';
+  const thinkingEffort = handoffThinkingEffort || 'auto';
   try {
     const res = await apiFetch('/api/handoff', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ conversationId: cid, title: currentState?.title || '', lang: currentLang, focusGoal, targetModel }),
+      body: JSON.stringify({ conversationId: cid, title: currentState?.title || '', lang: currentLang, focusGoal, targetModel, thinkingEffort }),
     });
     const out = await res.json();
     if (!out.ok) throw new Error(out.error || 'failed');
+    const modelTag = out.resolvedModel ? ` (${out.resolvedModel})` : '';
     if (out.newConversationId && sidecar?.ui?.toggleConversation) {
       autoSwitchedCids.add(out.newConversationId);
-      setHint(tr('✓ 已创建 0-Token 纯净交接会话并自动切换', '✓ Clean 0-Token handoff chat created & switched'), 'ok', 5000);
+      setHint(tr(`✓ 已创建 0-Token 纯净交接会话${modelTag}并自动切换`, `✓ Clean 0-Token handoff chat${modelTag} created & switched`), 'ok', 5000);
       sidecar.ui.toggleConversation(out.newConversationId);
     } else {
-      setHint(tr('✓ 已在左侧栏创建带结构化交接单的新会话', '✓ Created new handoff chat with structured brief'), 'ok', 5000);
+      setHint(tr(`✓ 已在左侧栏创建交接新会话${modelTag}`, `✓ Created new handoff chat${modelTag}`), 'ok', 5000);
     }
     await poll();
   } catch (err) {
@@ -1783,6 +2023,7 @@ if (el('liveEventsDetails')) {
   });
 }
 
+initHandoffPickers();
 applyLangTexts();
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) clearTimeout(pollTimer);

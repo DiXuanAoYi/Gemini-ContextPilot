@@ -218,11 +218,90 @@ export function buildHandoffBrief(cid, title, analysis, activePhase, lang = 'zh'
   return lines.join('\n');
 }
 
+const MODEL_EFFORT_SPECS = {
+  'gemini-4-neon':     { efforts: ['medium', 'high', 'xhigh'], defaultEffort: 'high',     tier: 'pro' },
+  'gemini-4-carbon':   { efforts: ['medium', 'high'],          defaultEffort: 'high',     tier: 'pro' },
+  'gemini-4-argon':    { efforts: ['low', 'medium', 'high'],   defaultEffort: 'high',     tier: 'pro' },
+  'gemini-4-hydrogen': { efforts: ['medium', 'high', 'xhigh'], defaultEffort: 'high',     tier: 'flash' },
+  'claude-opus-5-5':   { efforts: ['medium', 'high'],          defaultEffort: 'medium',   tier: 'pro' },
+  'claude-sonnet-5-5': { efforts: ['medium', 'high'],          defaultEffort: 'medium',   tier: 'pro' },
+  'claude-opus-4-6':   { efforts: ['thinking'],                defaultEffort: 'thinking', tier: 'pro' },
+  'claude-sonnet-4-6': { efforts: ['thinking'],                defaultEffort: 'thinking', tier: 'pro' },
+  'gemini-3-1-pro':    { efforts: ['high'],                    defaultEffort: 'high',     tier: 'pro' },
+  'gemini-3-8-flash':  { efforts: ['medium'],                  defaultEffort: '',         tier: 'flash' },
+};
+
+const VALID_EFFORTS = new Set(['auto', 'low', 'medium', 'high', 'xhigh']);
+
+function normalizeEffort(rawEffort) {
+  const e = String(rawEffort || 'auto').trim().toLowerCase();
+  return VALID_EFFORTS.has(e) ? e : 'auto';
+}
+
+function normalizeModelBase(rawModel) {
+  const s = String(rawModel || '').trim().toLowerCase();
+  if (!s) return '';
+  return s
+    .replace(/\([^)]*\)/g, '')
+    .trim()
+    .replace(/[._\s]+/g, '-')
+    .replace(/-(?:tiered|xhigh|high|medium|low|preview|thinking)+$/g, '');
+}
+
 export function resolveHandoffModel(rawModel) {
   const s = String(rawModel || '').toLowerCase();
   if (/flash[\s_-]*lite/.test(s)) return 'flash_lite';
-  if (s.includes('flash')) return 'flash';
+  if (s.includes('flash') || s.includes('hydrogen')) return 'flash';
   return 'pro';
+}
+
+export const resolveHandoffTierFallback = resolveHandoffModel;
+
+export function resolveHandoffTargetModel(rawModel, thinkingEffort = 'auto', currentModel = '') {
+  const raw = String(rawModel || '').trim().toLowerCase();
+  const effort = normalizeEffort(thinkingEffort);
+
+  // Explicit tier aliases (backwards-compatible)
+  if (raw === 'pro' || raw === 'flash' || raw === 'flash_lite') {
+    return raw;
+  }
+
+  // Resolve target source (explicit model or current session model when 'same' / empty)
+  const source = (!raw || raw === 'same') ? String(currentModel || '').trim().toLowerCase() : raw;
+  if (!source) return 'pro';
+
+  const base = normalizeModelBase(source);
+  const spec = MODEL_EFFORT_SPECS[base];
+
+  if (spec) {
+    // If keeping current model with 'auto' effort and source already has a concrete model ID, preserve it
+    if ((!raw || raw === 'same') && effort === 'auto' && /^[a-z0-9-]+$/.test(source)) {
+      return source;
+    }
+    let chosen = effort === 'auto' ? spec.defaultEffort : effort;
+    if (chosen && !spec.efforts.includes(chosen)) {
+      if (spec.efforts.includes('thinking')) {
+        chosen = 'thinking';
+      } else if (chosen === 'xhigh' && spec.efforts.includes('high')) {
+        chosen = 'high';
+      } else if (chosen === 'low' && spec.efforts.includes('medium')) {
+        chosen = 'medium';
+      } else {
+        chosen = spec.defaultEffort;
+      }
+    }
+    return chosen ? `${base}-${chosen}` : base;
+  }
+
+  // Pass through any other dynamically discovered kebab-case model ID (supporting effort suffix)
+  if (/^[a-z0-9]+(?:-[a-z0-9]+)+$/.test(base)) {
+    if ((!raw || raw === 'same') && effort === 'auto' && /^[a-z0-9-]+$/.test(source)) {
+      return source;
+    }
+    return effort !== 'auto' ? `${base}-${effort}` : source;
+  }
+
+  return resolveHandoffModel(source);
 }
 
 export function extractConversationId(res, depth = 0) {

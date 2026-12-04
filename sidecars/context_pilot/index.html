@@ -155,15 +155,27 @@
           <button class="btn-ghost" id="copyBtn" type="button">复制 /compact</button>
         </div>
 
-        <!-- Cross-Model Clean Handoff Selector -->
-        <div class="handoff-model-row">
-          <span class="muted small" id="handoffModelLbl" data-i18n="handoffModelLbl" title="换模型时直接通过无损交接开 0-Token 新会话，避免旧对话重算全量历史">跨模型交接</span>
-          <select class="model-select" id="handoffModelSelect" aria-label="交接目标模型">
-            <option value="same" data-i18n="modelSame">保持当前模型</option>
-            <option value="pro" data-i18n="modelPro">切换至 Pro</option>
-            <option value="flash" data-i18n="modelFlash">切换至 Flash</option>
-            <option value="flash_lite" data-i18n="modelFlashLite">切换至 Flash-Lite</option>
-          </select>
+        <!-- Cross-Model Clean Handoff Selector (Model + Thinking Strength) -->
+        <div class="handoff-model-row" id="handoffModelRow">
+          <span class="muted small handoff-row-lbl" id="handoffModelLbl" data-i18n="handoffModelLbl" title="换模型时直接通过无损交接开 0-Token 新会话，避免旧对话重算全量历史">跨模型交接</span>
+          <div class="handoff-pickers">
+            <!-- Model Selector Dropdown -->
+            <div class="cp-dropdown" id="handoffModelDropdown" data-value="same">
+              <button class="cp-dropdown-trigger" id="handoffModelTrigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-label="交接目标模型">
+                <span class="cp-dropdown-val" id="handoffModelVal">保持当前模型</span>
+                <span class="cp-dropdown-caret" aria-hidden="true">▾</span>
+              </button>
+              <div class="cp-dropdown-menu hidden" id="handoffModelMenu" role="listbox"></div>
+            </div>
+            <!-- Thinking Strength Dropdown -->
+            <div class="cp-dropdown cp-dropdown-effort" id="handoffEffortDropdown" data-value="auto">
+              <button class="cp-dropdown-trigger" id="handoffEffortTrigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-label="思考强度">
+                <span class="cp-dropdown-val" id="handoffEffortVal">强度: 默认</span>
+                <span class="cp-dropdown-caret" aria-hidden="true">▾</span>
+              </button>
+              <div class="cp-dropdown-menu hidden" id="handoffEffortMenu" role="listbox"></div>
+            </div>
+          </div>
         </div>
 
         <div id="branchGoalBar" class="branch-bar hidden">
