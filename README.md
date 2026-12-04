@@ -115,6 +115,8 @@ npm run uninstall-plugin
 - **邮箱**：`dixuanaiyi@gmail.com`
 - **QQ**：`1372726918`
 
-## License
+## License & 免责说明
 
-[MIT](./LICENSE) © DiXuanAoYi / ContextPilot
+本项目基于 [MIT](./LICENSE) 协议开源 © DiXuanAoYi / ContextPilot，欢迎个人与团队免费使用、二次开发与分发（请保留原作者署名与协议声明）。
+
+本插件完全在本地运行，面板中的费用与节省估算仅供参考，实际计费请以官方账单为准。

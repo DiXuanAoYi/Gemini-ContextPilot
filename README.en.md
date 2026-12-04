@@ -115,6 +115,8 @@ Issues, PRs, and feedback are always welcome:
 - **Email**: `dixuanaiyi@gmail.com`
 - **QQ**: `1372726918`
 
-## License
+## License & Disclaimer
 
-[MIT](./LICENSE) © DiXuanAoYi / ContextPilot
+Released under the [MIT](./LICENSE) License © DiXuanAoYi / ContextPilot. Free for personal and team use, modification, and distribution (please retain the original copyright and license notice).
+
+This plugin runs 100% locally. Cost and savings figures displayed in the sidecar are estimates for reference only; please refer to official billing for actual charges.
