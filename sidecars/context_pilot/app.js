@@ -1637,7 +1637,7 @@ if (el('usageSummaryDetails')) {
 }
 el('copyBtn').onclick = () => doCopyText('/compact', el('copyBtn'));
 el('copyGuidedBtn').onclick = () => doCopyText(el('guidedCompactBox').value || '/compact', el('copyGuidedBtn'));
-el('clearCatFilter').onclick = () => { highlightCat = null; if (currentState) render(currentState); };
+el('clearCatFilter').onclick = (e) => { e.preventDefault(); e.stopPropagation(); highlightCat = null; if (currentState) render(currentState); };
 
 el('chkAutoSilent').onchange = (e) => updateConfig({ autoSilent: e.target.checked });
 let globalScopeWarnedOnce = false;

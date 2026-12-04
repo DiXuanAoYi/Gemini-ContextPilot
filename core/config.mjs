@@ -109,7 +109,7 @@ export const DEFAULT_CONFIG = {
   cacheAlign: true,
   l3Enabled: true,
   l3Pct: 80,               // L3 auto-handoff trigger percent of active ceiling
-  l3Mode: 'handoff',       // 'handoff' (fresh 0-token chat) | 'in-session' (guided /compact)
+  l3Mode: 'in-session',    // 'in-session' (guided /compact, default) | 'handoff' (fresh 0-token chat)
   autoSwitchOnHandoff: true,
   benchmarkRole: 'off',    // 'off' | 'baseline' (pure-observation bypass) | 'shielded' (A/B experimental)
 };
@@ -161,7 +161,7 @@ function normalizeConfig(raw) {
   merged.warnPercent = clamp(merged.warnPercent, 30, 95, DEFAULT_CONFIG.warnPercent);
   merged.hysteresisStepPct = clamp(merged.hysteresisStepPct, 2, 30, DEFAULT_CONFIG.hysteresisStepPct);
   merged.keepRecentTurns = clamp(merged.keepRecentTurns, 1, 10, DEFAULT_CONFIG.keepRecentTurns);
-  merged.l3Mode = merged.l3Mode === 'in-session' ? 'in-session' : 'handoff';
+  merged.l3Mode = merged.l3Mode === 'handoff' ? 'handoff' : 'in-session';
   merged.benchmarkRole = (merged.benchmarkRole === 'baseline' || merged.benchmarkRole === 'shielded')
     ? merged.benchmarkRole
     : 'off';

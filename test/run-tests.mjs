@@ -579,7 +579,9 @@ await test('Archive refs are 8-hex unique, retention prunes old rows, memory del
 // 9. Sidecar auto-handoff core (extracted so it is testable without the sidecar SDK)
 await test('Auto-handoff core: eligibility, single-shot, no cross-session cooldown, failure lock', async () => {
   const { isAutoHandoffEligible, runAutoHandoff } = await import('../core/auto-handoff.mjs');
-  const cfg = loadConfig('');
+  const defaultCfg = loadConfig('');
+  assert.equal(defaultCfg.l3Mode, 'in-session');
+  const cfg = { ...defaultCfg, l3Mode: 'handoff' };
   const mk = (cid, over = {}) => ({ cfg, totalTokens: 190000, percent: 95, sessionState: getSessionState(cid), running: false, stepCount: 10, ...over });
 
   assert.equal(isAutoHandoffEligible(mk('ah-1', { running: true })), false);
