@@ -12,7 +12,26 @@
   <a href="./LICENSE">MIT License</a>
 </p>
 
+> **解决的核心问题 — 200K 费率翻倍红线**：Pro 模型越过 200K 触发长上下文阶梯计费（最高 2x），逼近 256K 还会被强制压缩击穿 KV-Cache。ContextPilot 的初衷就是专为 Google 推出的智能体开发平台 Antigravity（深度集成了 Gemini 模型）守住 200K 红线，兼顾省额与记忆连贯。
+
 ---
+
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <img src="./docs/images/screenshot-dashboard.png" alt="ContextPilot 实时水位仪表盘与 100 格上下文点阵" /><br/>
+      <sub><b>实时水位仪表盘 · 10×10 点阵 & 省额三连招</b></sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="./docs/images/screenshot-analytics-ab.png" alt="ContextPilot 近 7 天多会话用量与纯净 A/B 护盾对照" /><br/>
+      <sub><b>近 7 天多会话用量 & 纯净 A/B 护盾对照</b></sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="./docs/images/screenshot-policy.png" alt="ContextPilot 动态阶段策略与 L0-L3 护盾配置" /><br/>
+      <sub><b>4 阶段动态策略 · L0–L3 护盾与阈值滑块</b></sub>
+    </td>
+  </tr>
+</table>
 
 ## 核心特性
 
@@ -84,6 +103,13 @@ npm run uninstall-plugin
 - **完全本地运行**：零云端上报、零外部依赖，所有归档与配置仅存储在 `~/.gemini/antigravity/plugin_data/context-pilot/`。
 - **两层配置隔离**：全局默认 `config.json` + 每会话独立覆写 `session-configs/<id>.json`；默认「仅对当前会话生效」，互不干扰。
 - **自动保留策略**：`SessionStart` 时自动清理 30 天前或超出 5000 条的旧归档；Pin 锁定的工作记忆永久保留。
+
+## 联系方式
+
+欢迎提交 Issue / PR，或通过以下方式交流反馈：
+
+- **邮箱**：`dixuanaiyi@gmail.com`
+- **QQ**：`1372726918`
 
 ## License
 

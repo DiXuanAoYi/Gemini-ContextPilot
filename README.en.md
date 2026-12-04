@@ -12,7 +12,26 @@
   <a href="./LICENSE">MIT License</a>
 </p>
 
+> **Why ContextPilot — The 200K Pricing Cliff**: Crossing 200K triggers long-context tiered pricing (up to 2x on Pro models), and approaching 256K triggers forced compaction that shatters your KV-Cache. ContextPilot is built for Google's agentic development platform Antigravity (deeply integrated with Gemini models) to keep sessions safely under 200K without losing memory.
+
 ---
+
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <img src="./docs/images/screenshot-dashboard.png" alt="ContextPilot Real-Time Context Meter & 10x10 Dot Matrix" /><br/>
+      <sub><b>Real-Time Context Meter · 10×10 Matrix & Quota Actions</b></sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="./docs/images/screenshot-analytics-ab.png" alt="ContextPilot 7-Day Multi-Session Usage & Pure A/B Benchmark" /><br/>
+      <sub><b>7-Day Usage Overview & Pure-Observation A/B Benchmark</b></sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="./docs/images/screenshot-policy.png" alt="ContextPilot Phase-Aware Dynamic Policy & L0-L3 Shields" /><br/>
+      <sub><b>Phase-Aware Dynamic Policy · L0–L3 Shields & Sliders</b></sub>
+    </td>
+  </tr>
+</table>
 
 ## Key Features
 
@@ -84,6 +103,13 @@ npm run uninstall-plugin
 - **100% Local**: Zero telemetry, zero external network calls, zero npm dependencies. All data stays in `~/.gemini/antigravity/plugin_data/context-pilot/`.
 - **Per-Session Config Isolation**: Edits default to current-session-only (`session-configs/<id>.json`), keeping other parallel sessions untouched.
 - **Automatic Retention**: `SessionStart` prunes archive rows older than 30 days or beyond 5,000 entries; pinned memory items are never pruned.
+
+## Contact
+
+Issues, PRs, and feedback are always welcome:
+
+- **Email**: `dixuanaiyi@gmail.com`
+- **QQ**: `1372726918`
 
 ## License
 
