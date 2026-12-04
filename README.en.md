@@ -16,6 +16,10 @@
 
 ---
 
+<p align="center">
+  <img src="./docs/images/context-200k-curve.png" alt="Why Context Usage Past 200K Causes a Cost Cliff" width="100%" />
+</p>
+
 <table>
   <tr>
     <td align="center" width="33%">

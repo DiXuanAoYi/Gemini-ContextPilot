@@ -16,6 +16,10 @@
 
 ---
 
+<p align="center">
+  <img src="./docs/images/context-200k-curve.png" alt="为什么上下文一过 200K，额度就容易跳崖式狂掉" width="100%" />
+</p>
+
 <table>
   <tr>
     <td align="center" width="33%">
