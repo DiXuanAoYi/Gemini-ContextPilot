@@ -122,6 +122,7 @@ let highlightCat = null;
 let surgeonFilter = 'all';
 let surgeonSort = 'tokens';
 let surgeonQuery = '';
+let dismissedGuardKey = '';
 
 function switchTab(tabName) {
   if (!tabName) return;
@@ -191,6 +192,11 @@ const I18N_DOM = {
     branchBtn: '分支',
     branchTip: '指定分支聚焦目标开新会话',
     branchGoalPh: '输入新会话聚焦目标（如：只聚焦修登录超时），再点无损交接…',
+    handoffModelLbl: '跨模型交接',
+    modelSame: '保持当前模型',
+    modelPro: '切换至 Pro',
+    modelFlash: '切换至 Flash',
+    modelFlashLite: '切换至 Flash-Lite',
     clearHighlight: '取消高亮',
     usageSummaryTitle: '📊 本地多会话用量总览（近 7 天）',
     usageSummaryHint: '正在加载本机近 7 天会话用量…',
@@ -259,6 +265,11 @@ const I18N_DOM = {
     branchBtn: 'Branch',
     branchTip: 'Start a fresh branched chat with a focus goal',
     branchGoalPh: 'Enter focus goal for the new branch chat, then click Handoff…',
+    handoffModelLbl: 'Target Model',
+    modelSame: 'Keep current model',
+    modelPro: 'Switch to Pro',
+    modelFlash: 'Switch to Flash',
+    modelFlashLite: 'Switch to Flash-Lite',
     clearHighlight: 'Clear',
     usageSummaryTitle: '📊 Local Multi-Session Usage (7D)',
     usageSummaryHint: 'Loading local 7-day session usage…',
@@ -612,6 +623,43 @@ function render(data) {
     if (cacheCard) {
       cacheCard.classList.remove('anomaly');
       cacheCard.title = '';
+    }
+  }
+
+  // KV-Cache Shatter Stop-Loss / Idle TTL Guard Banner
+  const guardBanner = el('cacheGuardBanner');
+  const guardText = el('cacheGuardText');
+  const guardCta = el('cacheGuardHandoffBtn');
+  if (guardBanner && guardText) {
+    const ttlRisk = data.cacheTtlRisk;
+    const isShatter = Boolean(anomaly?.stopLossRecommended && anomaly?.latest);
+    const isTtl = !isShatter && Boolean(ttlRisk?.atRisk);
+    const guardKey = isShatter
+      ? `shatter:${data.conversationId}:${anomaly.latest.stepIndex}`
+      : (isTtl ? `ttl:${data.conversationId}:${Math.floor((ttlRisk.idleMin || 0) / 5)}` : '');
+
+    if ((isShatter || isTtl) && guardKey !== dismissedGuardKey) {
+      guardBanner.classList.remove('hidden', 'is-shatter', 'is-ttl');
+      guardBanner.dataset.guardKey = guardKey;
+      if (isShatter) {
+        guardBanner.classList.add('is-shatter');
+        const reasonZh = anomaly.reason === 'model_switch' ? '检测到切换模型导致 KV-Cache 击穿' : '检测到 KV-Cache 命中率骤降';
+        const reasonEn = anomaly.reason === 'model_switch' ? 'Model switch shattered KV-Cache' : 'KV-Cache hit rate dropped sharply';
+        guardText.textContent = tr(
+          `⚠️ ${reasonZh}，原会话续聊将按原价重算 ${fmtK(data.totalTokens)}，建议无损交接止损`,
+          `⚠️ ${reasonEn} — resuming here will re-bill ${fmtK(data.totalTokens)} at full rate. Clean handoff recommended.`
+        );
+        if (guardCta) guardCta.textContent = tr('⚡ 无损止损', '⚡ Stop Loss');
+      } else {
+        guardBanner.classList.add('is-ttl');
+        guardText.textContent = tr(
+          `⏱ 已空闲 ${ttlRisk.idleMin} 分钟且水位 ${fmtK(data.totalTokens)}，云端缓存可能已过期，续聊前建议无损交接`,
+          `⏱ Idle ${ttlRisk.idleMin}m at ${fmtK(data.totalTokens)} — cloud KV-Cache TTL may have expired. Clean handoff advised.`
+        );
+        if (guardCta) guardCta.textContent = tr('⚡ 无损交接', '⚡ Handoff');
+      }
+    } else {
+      guardBanner.classList.add('hidden');
     }
   }
   el('savedVal').textContent = fmtK(data.totalSavedTokens || 0);
@@ -1099,11 +1147,12 @@ async function doHandoff() {
   btn.disabled = true;
   setHint(tr('正在提炼 CHECKPOINT 并创建 0-Token 新对话…', 'Building CHECKPOINT & creating 0-Token handoff chat…'), '', 5000);
   const focusGoal = el('branchGoalInput') ? el('branchGoalInput').value.trim() : '';
+  const targetModel = el('handoffModelSelect') ? el('handoffModelSelect').value : 'same';
   try {
     const res = await apiFetch('/api/handoff', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ conversationId: cid, title: currentState?.title || '', lang: currentLang, focusGoal }),
+      body: JSON.stringify({ conversationId: cid, title: currentState?.title || '', lang: currentLang, focusGoal, targetModel }),
     });
     const out = await res.json();
     if (!out.ok) throw new Error(out.error || 'failed');
@@ -1638,6 +1687,16 @@ if (el('usageSummaryDetails')) {
 el('copyBtn').onclick = () => doCopyText('/compact', el('copyBtn'));
 el('copyGuidedBtn').onclick = () => doCopyText(el('guidedCompactBox').value || '/compact', el('copyGuidedBtn'));
 el('clearCatFilter').onclick = (e) => { e.preventDefault(); e.stopPropagation(); highlightCat = null; if (currentState) render(currentState); };
+if (el('cacheGuardHandoffBtn')) el('cacheGuardHandoffBtn').onclick = () => doHandoff();
+if (el('cacheGuardDismissBtn')) {
+  el('cacheGuardDismissBtn').onclick = () => {
+    const b = el('cacheGuardBanner');
+    if (b) {
+      dismissedGuardKey = b.dataset.guardKey || '';
+      b.classList.add('hidden');
+    }
+  };
+}
 
 el('chkAutoSilent').onchange = (e) => updateConfig({ autoSilent: e.target.checked });
 let globalScopeWarnedOnce = false;

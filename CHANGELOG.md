@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.7.0
+- Add: **KV-Cache Shatter Stop-Loss Banner** — `detectCacheAnomaly` now distinguishes mid-session `model_switch` vs `cache_drop` and surfaces a one-click Clean Handoff stop-loss banner whenever high-context sessions (`>= 80K`) lose cache.
+- Add: **Idle TTL Risk Guard** (`detectCacheTtlRisk`) — proactively warns before resuming high-watermark sessions (`>= 100K`) that have been idle `>= 5 min` so users can hand off cleanly instead of paying full-history re-billing.
+- Add: **Cross-Model Clean Handoff Selector** — switch target model (`Keep current / Pro / Flash / Flash-Lite`) directly into a fresh 0-Token handoff chat in one step.
+- UI & Defaults: Collapsible Category Breakdown panel (collapsed by default) and `l3Mode` default set to `'in-session'` (guided `/compact`).
+
 ## 1.6.0
 - Add: 7-day multi-session usage overview upgraded with 3 stacked visualization modes — **Tab 1: Shield A/B Comparison** (Scheme C content category breakdown), **Tab 2: Daily Cost & Calls** (Scheme B Top-3 chats + Other stacked bars), and **Tab 3: Watermark & Billing Mix** (Scheme A billing-weighted Cache 0.1x / Input 1x / Output 5x stacked bars).
 - Add: Pure-observation A/B benchmark mode (`benchmarkRole: 'baseline' | 'shielded'`) with 100% hook pass-through and one-click `POST /api/ab-create` paired session launcher (clean pair or shared-checkpoint handoff pair).

@@ -202,9 +202,10 @@ export function detectCacheAnomaly(turnHistory = [], {
   dropThresholdPct = 25,
   minPrevHitPct = 50,
   minPrevTokens = 15000,
+  stopLossMinTokens = 80000,
 } = {}) {
   if (!Array.isArray(turnHistory) || turnHistory.length < 2) {
-    return { detected: false, count: 0, latest: null };
+    return { detected: false, count: 0, latest: null, reason: null, stopLossRecommended: false, currentTokens: 0 };
   }
   const hits = [];
   for (let i = 1; i < turnHistory.length; i++) {
@@ -215,11 +216,12 @@ export function detectCacheAnomaly(turnHistory = [], {
     if ((prev.totalTokens || 0) < minPrevTokens) continue;
     // Skip post-compaction drop (totalTokens shrank sharply)
     if (cur.totalTokens < prev.totalTokens * 0.72) continue;
-    // Skip long idle gaps where provider KV-Cache TTL naturally expired
+    const modelSwitched = Boolean(prev.model && cur.model && String(prev.model) !== String(cur.model));
+    // Skip long idle gaps where provider KV-Cache TTL naturally expired (unless model switched mid-session)
     let gapMs = null;
     if (Number.isFinite(prev.timestampMs) && Number.isFinite(cur.timestampMs) && cur.timestampMs >= prev.timestampMs) {
       gapMs = cur.timestampMs - prev.timestampMs;
-      if (gapMs > maxGapMs) continue;
+      if (!modelSwitched && gapMs > maxGapMs) continue;
     }
     const prevHit = Number(prev.cacheRatio || 0);
     const curHit = Number(cur.cacheRatio || 0);
@@ -231,15 +233,45 @@ export function detectCacheAnomaly(turnHistory = [], {
         curRatio: curHit,
         dropPct,
         gapSec: gapMs != null ? Math.round(gapMs / 1000) : null,
+        reason: modelSwitched ? 'model_switch' : 'cache_drop',
+        prevModel: prev.model || '',
+        curModel: cur.model || '',
       });
     }
   }
   const latest = hits.at(-1) || null;
-  const lastStep = turnHistory.at(-1)?.stepIndex;
+  const lastTurn = turnHistory.at(-1);
+  const lastStep = lastTurn?.stepIndex;
+  const currentTokens = Number(lastTurn?.totalTokens || 0);
   // Highlight as active anomaly if it happened on the latest turn or second-to-latest turn
   const latestIdx = latest ? turnHistory.findLastIndex((t) => t.stepIndex === latest.stepIndex) : -1;
   const active = Boolean(latest && (latest.stepIndex === lastStep || (latestIdx >= 0 && turnHistory.length - 1 - latestIdx <= 1)));
-  return { detected: active, count: hits.length, latest };
+  return {
+    detected: active,
+    count: hits.length,
+    latest,
+    reason: active ? (latest?.reason || 'cache_drop') : null,
+    stopLossRecommended: active && currentTokens >= stopLossMinTokens,
+    currentTokens,
+  };
+}
+
+export function detectCacheTtlRisk({
+  totalTokens = 0,
+  idleSec = 0,
+  running = false,
+  warnTokens = 100000,
+  ttlWarnSec = 300,
+  highRiskSec = 600,
+} = {}) {
+  const tokens = Number(totalTokens || 0);
+  const idle = Number(idleSec);
+  if (running || tokens < warnTokens || !Number.isFinite(idle) || idle < ttlWarnSec) {
+    return { atRisk: false, idleMin: 0, severity: 'none', totalTokens: tokens };
+  }
+  const idleMin = Math.max(1, Math.floor(idle / 60));
+  const severity = (idle >= highRiskSec || tokens >= 160000) ? 'high' : 'warn';
+  return { atRisk: true, idleMin, severity, totalTokens: tokens };
 }
 
 export function parseTailUsageText(text) {

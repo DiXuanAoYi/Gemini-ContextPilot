@@ -1122,6 +1122,54 @@ await test('Scheme A/B/C stacked charts & pure-observation A/B baseline bypass',
   assert.equal(abSvg.deltas.noiseDiffPts, -40);
 });
 
+await test('v1.7.0: KV-Cache shatter stop-loss, idle TTL risk & cross-model handoff target', async () => {
+  const { detectCacheAnomaly, detectCacheTtlRisk } = await import('../core/telemetry.mjs');
+  const { resolveHandoffModel } = await import('../core/policy-engine.mjs');
+
+  // 1) High-context cache drop -> stopLossRecommended = true
+  const dropHigh = detectCacheAnomaly([
+    { stepIndex: 10, totalTokens: 96000, cacheRatio: 88, timestampMs: 1_000_000, model: 'gemini-2.5-pro' },
+    { stepIndex: 11, totalTokens: 102000, cacheRatio: 18, timestampMs: 1_060_000, model: 'gemini-2.5-pro' },
+  ]);
+  assert.equal(dropHigh.detected, true);
+  assert.equal(dropHigh.reason, 'cache_drop');
+  assert.equal(dropHigh.stopLossRecommended, true);
+
+  // 2) Low-context cache drop -> detected but stopLossRecommended = false
+  const dropLow = detectCacheAnomaly([
+    { stepIndex: 2, totalTokens: 28000, cacheRatio: 80, timestampMs: 1_000_000, model: 'gemini-2.5-pro' },
+    { stepIndex: 3, totalTokens: 32000, cacheRatio: 20, timestampMs: 1_050_000, model: 'gemini-2.5-pro' },
+  ]);
+  assert.equal(dropLow.detected, true);
+  assert.equal(dropLow.stopLossRecommended, false);
+
+  // 3) Mid-session model switch -> reason = 'model_switch' even past normal maxGapMs
+  const switched = detectCacheAnomaly([
+    { stepIndex: 8, totalTokens: 120000, cacheRatio: 90, timestampMs: 1_000_000, model: 'gemini-2.5-pro' },
+    { stepIndex: 9, totalTokens: 124000, cacheRatio: 5, timestampMs: 1_700_000, model: 'gemini-2.5-flash' },
+  ]);
+  assert.equal(switched.detected, true);
+  assert.equal(switched.reason, 'model_switch');
+  assert.equal(switched.stopLossRecommended, true);
+
+  // 4) Idle TTL risk tiers
+  assert.equal(detectCacheTtlRisk({ totalTokens: 120000, idleSec: 600, running: true }).atRisk, false);
+  assert.equal(detectCacheTtlRisk({ totalTokens: 60000, idleSec: 600, running: false }).atRisk, false);
+  assert.equal(detectCacheTtlRisk({ totalTokens: 120000, idleSec: 120, running: false }).atRisk, false);
+  const ttlWarn = detectCacheTtlRisk({ totalTokens: 115000, idleSec: 360, running: false });
+  assert.equal(ttlWarn.atRisk, true);
+  assert.equal(ttlWarn.severity, 'warn');
+  assert.equal(ttlWarn.idleMin, 6);
+  const ttlHigh = detectCacheTtlRisk({ totalTokens: 170000, idleSec: 660, running: false });
+  assert.equal(ttlHigh.atRisk, true);
+  assert.equal(ttlHigh.severity, 'high');
+
+  // 5) Cross-model handoff target resolution
+  assert.equal(resolveHandoffModel('pro'), 'pro');
+  assert.equal(resolveHandoffModel('flash'), 'flash');
+  assert.equal(resolveHandoffModel('flash_lite'), 'flash_lite');
+});
+
 closeDb();
 rmSync(TMP_ROOT, { recursive: true, force: true });
 console.log(`\nAll ${passed} tests completed.`);

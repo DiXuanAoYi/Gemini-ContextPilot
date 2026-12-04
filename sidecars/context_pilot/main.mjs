@@ -41,6 +41,7 @@ import {
   analyzeTranscript,
   reconcileNativeBreakdown,
   detectCacheAnomaly,
+  detectCacheTtlRisk,
   formatModelName,
 } from '../../core/telemetry.mjs';
 import { estimateSessionPricing } from '../../core/pricing.mjs';
@@ -260,6 +261,11 @@ app.api('/api/state', async (data) => {
     currency: cfg.currency || 'CNY',
   });
   const cacheAnomaly = detectCacheAnomaly(turnHistory);
+  const cacheTtlRisk = detectCacheTtlRisk({
+    totalTokens,
+    idleSec: transcript.idleSec,
+    running,
+  });
   const modelLimit = checkCeilingAgainstModel(maxTokens, {
     modelName: usage?.model || '',
     reportedMaxTokens: usage?.reportedMaxTokens ?? null,
@@ -296,6 +302,7 @@ app.api('/api/state', async (data) => {
     })),
     pricing,
     cacheAnomaly,
+    cacheTtlRisk,
     modelLimit,
     stepCount,
     maxTokens,
@@ -530,6 +537,10 @@ app.api('/api/handoff', async (data) => {
     const title = (meta?.title || data?.title || '').trim() || `Session #${cid.slice(0, 8)}`;
 
     const focusGoal = String(data?.focusGoal || '').trim().slice(0, 500);
+    const rawTargetModel = String(data?.targetModel || '').trim().toLowerCase();
+    const targetModel = (rawTargetModel === 'pro' || rawTargetModel === 'flash' || rawTargetModel === 'flash_lite')
+      ? rawTargetModel
+      : '';
     const out = await performHandoffViaSidecar(app, cid, {
       title,
       projectId: String(data?.projectId || meta?.project_id || ''),
@@ -539,7 +550,7 @@ app.api('/api/handoff', async (data) => {
       maxTokens: cfg.maxTokens || 200000,
       isAuto: false,
       focusGoal,
-      model: usage?.model || '',
+      model: targetModel || (usage?.model || ''),
     });
     recordCompactionHistory({
       conversationId: cid,

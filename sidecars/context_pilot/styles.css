@@ -572,6 +572,74 @@ button.cost-chip:hover {
 .branch-bar {
   margin-top: 7px;
 }
+.handoff-model-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 7px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: var(--surface-subtle, rgba(148, 163, 184, 0.08));
+  border: 1px solid var(--border);
+}
+.model-select {
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.cache-guard-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 0 8px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.cache-guard-banner.is-shatter {
+  background: rgba(244, 63, 94, 0.14);
+  border: 1px solid rgba(244, 63, 94, 0.45);
+  color: var(--fg);
+}
+.cache-guard-banner.is-ttl {
+  background: rgba(245, 158, 11, 0.13);
+  border: 1px solid rgba(245, 158, 11, 0.42);
+  color: var(--fg);
+}
+.cache-guard-text {
+  flex: 1;
+  min-width: 0;
+}
+.cache-guard-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.cache-guard-cta {
+  font-weight: 600;
+  white-space: nowrap;
+}
+.icon-dismiss-btn {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 12px;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+.icon-dismiss-btn:hover {
+  color: var(--fg);
+  background: rgba(148, 163, 184, 0.16);
+}
 .hog-list {
   display: flex;
   flex-direction: column;

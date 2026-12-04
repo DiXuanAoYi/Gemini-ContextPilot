@@ -139,11 +139,31 @@
           <span class="cost-chip hidden" id="compactChip"><span class="muted" data-i18n="compactLbl">宿主压缩</span> <strong class="mono" id="compactVal">0</strong></span>
         </div>
 
+        <!-- KV-Cache Shatter Stop-Loss / Idle TTL Guard Banner -->
+        <div id="cacheGuardBanner" class="cache-guard-banner hidden">
+          <div class="cache-guard-text" id="cacheGuardText"></div>
+          <div class="cache-guard-actions">
+            <button class="chip-btn cache-guard-cta" id="cacheGuardHandoffBtn" type="button">⚡ 无损交接</button>
+            <button class="icon-dismiss-btn" id="cacheGuardDismissBtn" type="button" title="暂时忽略">✕</button>
+          </div>
+        </div>
+
         <!-- Primary Actions -->
         <div class="action-row">
           <button class="btn-main" id="handoffBtn" type="button">⚡ 无损交接开新对话</button>
           <button class="btn-ghost" id="branchToggleBtn" type="button" data-i18n="branchBtn" data-i18n-title="branchTip" title="指定分支聚焦目标开新会话">分支</button>
           <button class="btn-ghost" id="copyBtn" type="button">复制 /compact</button>
+        </div>
+
+        <!-- Cross-Model Clean Handoff Selector -->
+        <div class="handoff-model-row">
+          <span class="muted small" id="handoffModelLbl" data-i18n="handoffModelLbl" title="换模型时直接通过无损交接开 0-Token 新会话，避免旧对话重算全量历史">跨模型交接</span>
+          <select class="model-select" id="handoffModelSelect" aria-label="交接目标模型">
+            <option value="same" data-i18n="modelSame">保持当前模型</option>
+            <option value="pro" data-i18n="modelPro">切换至 Pro</option>
+            <option value="flash" data-i18n="modelFlash">切换至 Flash</option>
+            <option value="flash_lite" data-i18n="modelFlashLite">切换至 Flash-Lite</option>
+          </select>
         </div>
 
         <div id="branchGoalBar" class="branch-bar hidden">
