@@ -38,10 +38,13 @@ async function main() {
         const wrapperPath = join(PLUGIN_ROOT, 'hooks', 'l0-exec-wrapper.mjs');
         const b64 = Buffer.from(cmdLine, 'utf-8').toString('base64');
         const safeCid = cid.replace(/[^a-zA-Z0-9_-]/g, '') || 'global';
-        const quotedWrapper = process.platform === 'win32'
-          ? `'${wrapperPath.replace(/'/g, "''")}'`
-          : `'${wrapperPath.replace(/'/g, "'\\''")}'`;
-        const wrapped = `node ${quotedWrapper} --b64 ${b64} --cid ${safeCid}`;
+        const quoteArg = (p) => (
+          process.platform === 'win32'
+            ? `'${p.replace(/'/g, "''")}'`
+            : `'${p.replace(/'/g, "'\\''")}'`
+        );
+        const nodeBin = process.execPath ? (process.platform === 'win32' ? `& ${quoteArg(process.execPath)}` : quoteArg(process.execPath)) : 'node';
+        const wrapped = `${nodeBin} ${quoteArg(wrapperPath)} --b64 ${b64} --cid ${safeCid}`;
         process.stdout.write(JSON.stringify({
           decision: 'allow',
           overwrite: { CommandLine: wrapped },
@@ -56,7 +59,7 @@ async function main() {
       if (dupPlan) {
         try {
           addSavedTokens(cid, dupPlan.savedTokens);
-          markReadShieldTriggered(cid);
+          markReadShieldTriggered(cid, 'dedup');
           const targetPath = String(args.Path || args.AbsolutePath || '');
           recordEvent(cid, 'DEDUP', `重复全量读事前拦截：${targetPath.split(/[\\/]/).pop()} 未变更（第 ${dupPlan.readCount} 次），仅放行 1-${dupPlan.shownEnd} 行（省约 ${(dupPlan.savedTokens / 1000).toFixed(1)}K）`);
         } catch {}

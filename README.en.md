@@ -41,27 +41,28 @@
 
 1. **Real-Time Sidecar Context Meter (`aux_pane`)**
    - Read-only telemetry directly from local `conversations/<id>.db` and `transcript.jsonl` via Node's built-in `node:sqlite` (**zero npm dependencies**, zero LLM token overhead).
-   - Default **`200K`** pricing-cliff ceiling with one-click **`200K / 500K / 1M`** presets and custom input (`10K–10M`), plus model hard-limit checks.
-   - **10×10 interactive category dot matrix** (System / MCP / Summary / Chat / Files / Tools / Pinned), KV-Cache hit rate & short-interval drop anomaly detector, reference pricing estimator (CNY/USD), and token trend sparkline.
-   - Automatic high-contrast dark/light theme support and full **ZH / EN bilingual toggle**.
+   - **`256K`** global baseline with **`200K`** initial per-session golden ceiling (one-click reset to global), **`200K / 500K / 1M`** presets, custom input (`10K–10M`), and model hard-limit checks.
+   - **10×10 interactive category dot matrix** (System / MCP / Summary / Chat / Files / Tools / Pinned), **KV-Cache shatter stop-loss & idle TTL guard**, reference pricing estimator (CNY/USD), and token trend sparkline.
+   - Automatic high-contrast dark/light theme support, narrow-sidebar responsive layout, and full **ZH / EN bilingual toggle**.
 
-2. **7-Day Multi-Session Usage & Pure-Observation A/B Benchmark (v1.6.0)**
-   - **Shield A/B Comparison (Scheme C — Content Category Breakdown)**: Side-by-side stacked comparison of Baseline (Shield OFF) vs. ContextPilot (Shield ON) showing average context watermark, System/Chat/Files/Tools composition, and delta badges. Includes one-click **New Clean A/B** and **Handoff A/B** pair launchers; baseline sessions set `benchmarkRole: 'baseline'` to bypass 100% of hooks identically to having the plugin disabled.
-   - **Daily Cost & Calls (Scheme B — Top-3 Chats + Other)**: Stacked daily call bars colored by Top 1 / Top 2 / Top 3 sessions + Other, overlaid with daily cost line and per-session share tooltips.
-   - **Context Watermark & Billing Mix (Scheme A — Billing-Weighted Mix)**: Stacked daily bars by Cache (`0.1x`), New Input (`1x`), and Output (`5x`) overlaid with average context watermark and red warning threshold line.
+2. **7-Day Multi-Session Usage & Pure-Observation A/B Benchmark**
+   - **Shield A/B Comparison (Content Category Breakdown)**: Side-by-side stacked comparison of Baseline (Shield OFF) vs. ContextPilot (Shield ON) showing average context watermark, System/Chat/Files/Tools composition, and delta badges. Includes one-click **New Clean A/B** and **Handoff A/B** pair launchers; baseline sessions set `benchmarkRole: 'baseline'` to bypass 100% of hooks identically to having the plugin disabled.
+   - **Daily Cost & Calls (Top-3 Chats + Other)**: Stacked daily call bars colored by Top 1 / Top 2 / Top 3 sessions + Other, overlaid with daily cost line and per-session share tooltips.
+   - **Context Watermark & Billing Mix (Billing-Weighted Mix)**: Stacked daily bars by Cache (`0.1x`), New Input (`1x`), and Output (`5x`) overlaid with average context watermark and red warning threshold line.
 
 3. **L0 Pre-Context True Compression Shield (Zero LLM Cost)**
-   - **Command Output Shield**: Intercepts verbose dev commands (`npm/pnpm/pytest/cargo/vitest/jest/go test/tsc/git diff/rg/grep/find/tree/docker logs/kubectl logs/curl`, etc.) via `PreToolUse` (`overwrite`), preserving 100% of errors and summaries while archiving full raw output to local **SQLite FTS5** with `ref#xxxx` handles.
-   - **Large File Read Shield & Duplicate-Read Pre-Shield**: Caps oversized `read_file`/`view_file` calls (default 400 lines/call) before entering context, and clamps unchanged duplicate full reads to 30 lines via SHA-256 fingerprinting.
+   - **Command Output Shield**: Intercepts verbose dev commands (`npm/pnpm/pytest/cargo/vitest/jest/go test/tsc/git diff/rg/grep/find/tree/docker logs/kubectl logs/curl`, etc.) via `PreToolUse` (`overwrite`), preserving 100% of errors and summaries while archiving full raw output to a local **SQLite FTS5 external-content table** with `ref#xxxx` handles.
+   - **Large File Read Shield & Duplicate-Read Pre-Shield**: Caps oversized `read_file`/`view_file` calls (default 400 lines/call, sparing `ByteOffset` continuations) before entering context, and clamps unchanged duplicate full reads to 30 lines via SHA-256 fingerprinting.
 
-4. **Phase-Aware Archive Layer & Silent L3 Clean Handoff**
+4. **Phase-Aware Archive Layer, Cross-Model Handoff & Auto-Update (v1.8.0)**
    - **4 Dynamic Phase Presets**: Research, Coding, Debugging, and Review (auto-detected or manually selected).
    - **L1/L2 Zero-Injection Archiving**: Silently archives stale low-priority blocks to FTS5 and maintains `CHECKPOINT.md` without bloating prompts.
-   - **L3 Clean Handoff (True Reset)**: Packages pinned invariants, edited files, and archive refs into a fresh **0-token conversation** (with optional branch focus goal), automatically inheriting session config and pinned memory.
+   - **L3 Guided `/compact` (Default) & Cross-Model Clean Handoff**: Guides `/compact` at high watermark by default, or launches a fresh **0-token conversation** using dynamically discovered local models + thinking strength (`Auto / Low / Medium / High / XHigh`) with optional branch focus goal and automatic config/memory inheritance.
+   - **GitHub Release Auto-Update Checker & One-Click Updater**: Checks GitHub Releases every 24h (read-only, toggleable) and supports **SHA-256 verified one-click updates** from the sidecar banner or CLI (`npm run update-plugin`) while preserving `plugin_data/context-pilot`.
 
-5. **Context Surgeon & 5 Built-in MCP Tools**
-   - Sort blocks by **Tokens ↓ / Score ↑ / Recent ↓**, filter by status, and **Pin / Mask / Restore** individual context blocks.
-   - Built-in stdio MCP tools: `context_pilot_status`, `context_pilot_search_archive`, `context_pilot_restore_ref`, `context_pilot_pin_memory`, and `context_pilot_compact_handoff`.
+5. **Context Surgeon, Diagnostic Export & 7 Built-in MCP Tools**
+   - Sort blocks by **Tokens ↓ / Score ↑ / Recent ↓**, filter by status & category, batch archive/restore, paginate raw archive previews (`+400 lines`), and export Markdown diagnostic reports.
+   - Built-in stdio MCP tools: `context_pilot_status`, `context_pilot_search_archive`, `context_pilot_restore_ref`, `context_pilot_pin_memory`, `context_pilot_list_memory`, `context_pilot_unpin_memory`, and `context_pilot_compact_handoff`.
 
 ---
 
@@ -71,7 +72,7 @@
 | :--- | :--- | :--- |
 | **L0 Command + Read + Dedup Shield** | Before tool execution (`PreToolUse overwrite`) | **True compression**: oversized output & files never enter the active window |
 | **L1 / L2 Rolling Archive & Checkpoint** | At configured watermark thresholds | **Silent archive**: archives to FTS5 & updates `CHECKPOINT.md`; does not rewrite already-sent history |
-| **L3 Clean Handoff** | High watermark (default 80% / 200K) | **True reset**: starts a clean 0-token session inheriting config & memory |
+| **L3 Guided `/compact` / Handoff** | High watermark (default 80% / 200K) | **True reset**: guides `/compact` by default, or starts a clean 0-token session inheriting config & memory |
 
 ---
 
@@ -85,16 +86,19 @@
 git clone https://github.com/DiXuanAoYi/Gemini-ContextPilot.git
 cd Gemini-ContextPilot
 
-# 2. Run the hermetic test suite (23 tests)
+# 2. Run the hermetic test suite
 npm test
 
 # 3. Install to ~/.gemini/config/plugins/context-pilot
 npm run install-plugin
+
+# 4. Update anytime via CLI or the sidecar update banner
+npm run update-plugin
 ```
 
 Enable `ContextPilot` in Antigravity's **Plugins Manager**, then open the sidecar pane.
 
-To uninstall:
+To uninstall (preserves user config & FTS5 archives by default; pass `-- --purge` to remove data too):
 
 ```bash
 npm run uninstall-plugin

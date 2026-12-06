@@ -53,12 +53,13 @@
     };
   }
 
-  function filterSurgeonBlocks(blocks, { filter = 'all', query = '' } = {}) {
+  function filterSurgeonBlocks(blocks, { filter = 'all', category = 'all', query = '' } = {}) {
     const q = String(query || '').trim().toLowerCase();
     return (Array.isArray(blocks) ? blocks : []).filter((b) => {
       if (filter === 'active' && b.status !== 'active') return false;
       if (filter === 'pinned' && !b.pinned) return false;
       if (filter === 'masked' && b.status !== 'masked') return false;
+      if (category && category !== 'all' && b.category !== category) return false;
       if (q) {
         const hay = `${b.title || ''} ${b.snippet || ''} ${b.category || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
@@ -363,8 +364,9 @@
           `<text x="${cx.toFixed(1)}" y="${defaultBarLblY.toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="${bv > 0 ? '600' : '400'}" fill="currentColor" fill-opacity="${bv > 0 ? '0.92' : '0.62'}">${fmtBar(bv)}</text>`
         );
       }
+      const safeDayLbl = String(days[i].label || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
       parts.push(
-        `<text x="${cx.toFixed(1)}" y="${H - 6}" text-anchor="middle" font-size="8.5" fill="currentColor" fill-opacity="0.86">${days[i].label}</text>`
+        `<text x="${cx.toFixed(1)}" y="${H - 6}" text-anchor="middle" font-size="8.5" fill="currentColor" fill-opacity="0.86">${safeDayLbl}</text>`
       );
     }
 

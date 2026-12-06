@@ -1,5 +1,13 @@
 name: ci
 on: [push, pull_request]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     strategy:
@@ -11,4 +19,20 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm test
+      - name: Verify manifest & version consistency
+        run: |
+          node -e "
+            const fs = require('node:fs');
+            const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+            const plugin = JSON.parse(fs.readFileSync('plugin.json', 'utf8'));
+            if (pkg.version !== plugin.version) {
+              throw new Error('Version mismatch: package.json=' + pkg.version + ' vs plugin.json=' + plugin.version);
+            }
+            console.log('Version OK:', pkg.version);
+          "
+      - name: Run full test suite
+        run: npm test
+      - name: Smoke test install & uninstall scripts
+        run: |
+          node scripts/install.mjs --target ./tmp-smoke-plugin
+          node scripts/uninstall.mjs --target ./tmp-smoke-plugin

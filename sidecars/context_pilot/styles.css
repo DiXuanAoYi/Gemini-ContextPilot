@@ -302,8 +302,8 @@ html, body {
   color: var(--text-muted);
 }
 .cap-global-meta strong { color: var(--text-primary); }
-.cap-sync-tag { font-size: 10.5px; color: var(--ok, #22c55e); }
-.cap-sync-tag.isolated { color: var(--warn, #f59e0b); }
+.cap-sync-tag { font-size: 10.5px; color: var(--ok-fg, #22c55e); }
+.cap-sync-tag.isolated { color: var(--warn-fg, #f59e0b); }
 .cap-global-actions {
   display: inline-flex;
   align-items: center;
@@ -1039,4 +1039,72 @@ select optgroup {
 }
 .ab-delta-pill strong {
   font-size: 11px;
+}
+
+/* GitHub Release Update Banner */
+.update-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--accent);
+  background: var(--card-bg);
+  font-size: 11px;
+}
+.update-banner-text {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-primary);
+  line-height: 1.35;
+}
+.update-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* Surgeon category & batch toolbar */
+.cat-btn {
+  border: 1px solid var(--card-border);
+  background: var(--inner-bg);
+  color: var(--text-muted);
+  font-size: 10.5px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.cat-btn.active {
+  background: var(--accent);
+  color: #fff;
+  border-color: var(--accent);
+}
+.surgeon-batch-row {
+  display: flex;
+  gap: 6px;
+  margin: 6px 0 8px;
+  flex-wrap: wrap;
+}
+
+/* Keyboard accessibility focus ring */
+.search-input:focus-visible,
+.cp-dropdown-trigger:focus-visible,
+.tab-btn:focus-visible,
+.chip-btn:focus-visible,
+.mini-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* Narrow Sidecar responsive layout (260px - 340px) */
+@media (max-width: 340px) {
+  .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ab-delta-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .usage-grid,
+  .usage-grid-3 { grid-template-columns: minmax(0, 1fr); }
+  .tab-bar { gap: 3px; }
+  .tab-btn { font-size: 10.5px; padding: 5px 2px; }
+  #handoffModelDropdown .cp-dropdown-menu { left: 0; right: auto; }
 }

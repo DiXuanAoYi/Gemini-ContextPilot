@@ -1,4 +1,3 @@
-import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,19 +14,28 @@ export const BRAIN_DIR = process.env.CONTEXT_PILOT_BRAIN_DIR || join(AGY_DIR, 'b
 export const CONVERSATIONS_DIR = process.env.CONTEXT_PILOT_CONVERSATIONS_DIR || join(AGY_DIR, 'conversations');
 export const SUMMARY_DB_PATH = process.env.CONTEXT_PILOT_SUMMARY_DB || join(AGY_DIR, 'conversation_summaries.db');
 
+export function getBrainDir() {
+  return process.env.CONTEXT_PILOT_BRAIN_DIR || BRAIN_DIR;
+}
+
+export function getConversationsDir() {
+  return process.env.CONTEXT_PILOT_CONVERSATIONS_DIR || CONVERSATIONS_DIR;
+}
+
+export function getSummaryDbPath() {
+  return process.env.CONTEXT_PILOT_SUMMARY_DB || SUMMARY_DB_PATH;
+}
+
 export function getConversationDbPath(conversationId) {
   const safeId = String(conversationId || '').replace(/[^a-zA-Z0-9_-]/g, '');
   if (!safeId) return '';
-  const dir = process.env.CONTEXT_PILOT_CONVERSATIONS_DIR || CONVERSATIONS_DIR;
-  return join(dir, `${safeId}.db`);
+  return join(getConversationsDir(), `${safeId}.db`);
 }
 
 export function getDataDir() {
-  const dir = process.env.CONTEXT_PILOT_DATA_DIR
+  return process.env.CONTEXT_PILOT_DATA_DIR
     || process.env.PLUGIN_DATA
     || join(AGY_DIR, 'plugin_data', 'context-pilot');
-  mkdirSync(dir, { recursive: true });
-  return dir;
 }
 
 export function getConfigPath() {
@@ -37,9 +45,7 @@ export function getConfigPath() {
 export function getSessionConfigPath(conversationId) {
   const safeId = String(conversationId || '').replace(/[^a-zA-Z0-9_-]/g, '');
   if (!safeId || safeId === 'global' || safeId === 'default') return '';
-  const dir = join(getDataDir(), 'session-configs');
-  mkdirSync(dir, { recursive: true });
-  return join(dir, `${safeId}.json`);
+  return join(getDataDir(), 'session-configs', `${safeId}.json`);
 }
 
 export function getArchiveDbPath() {
@@ -48,14 +54,12 @@ export function getArchiveDbPath() {
 
 export function getCheckpointPath(conversationId) {
   const safeId = String(conversationId || '').replace(/[^a-zA-Z0-9_-]/g, '') || 'default';
-  const dir = join(getDataDir(), 'checkpoints');
-  mkdirSync(dir, { recursive: true });
-  return join(dir, `${safeId}.md`);
+  return join(getDataDir(), 'checkpoints', `${safeId}.md`);
 }
 
 export function getTranscriptPath(conversationId, explicitPath = '') {
   if (explicitPath) return explicitPath;
   const safeId = String(conversationId || '').replace(/[^a-zA-Z0-9_-]/g, '');
   if (!safeId) return '';
-  return join(BRAIN_DIR, safeId, '.system_generated', 'logs', 'transcript.jsonl');
+  return join(getBrainDir(), safeId, '.system_generated', 'logs', 'transcript.jsonl');
 }

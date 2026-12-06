@@ -1,14 +1,14 @@
 // L0 Pre-Window Shield: RTK-inspired zero-LLM verbose command output compressor
 // Preserves 100% of error lines, stack traces, failing test names, file/line pointers, and summary totals.
 
-const ANSI_RE = /\x1b\[[0-9;]*[a-zA-Z]|\r/g;
+const ANSI_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?]*[ -/]*[@-~]|\r/g;
 
 // Verbose command prefixes targeted by default L0 Shield
 const VERBOSE_CMD_PATTERNS = [
   /^(npm|pnpm|yarn|bun)\s+(test|run\s+(test|build|lint|typecheck|check|dev-check)|install|ci|ls|list|outdated|audit|view|explain|why)\b/i,
   /^(npx|pnpx)\s+(vitest|jest|tsc|eslint|playwright|mocha|next\s+build|vite\s+build)\b/i,
   /^(vitest|jest|pytest|py\.test|python\s+-m\s+(pytest|unittest)|cargo\s+(test|build|check|clippy)|go\s+(test|build|vet)|tsc|eslint|dotnet\s+(test|build)|mvn\s+(test|compile|package)|gradle\s+(test|build))\b/i,
-  /^node\s+.*(test|spec|vitest|jest|mocha)/i,
+  /^node\s+.*\b(test|spec|vitest|jest|mocha)\b/i,
   /^git\s+(?:-C\s+\S+\s+)?(diff|log|status|show|grep)\b/i,
   /^gh\s+(pr|issue|run|workflow)\s+(diff|view|checks|list|log)\b/i,
   /^(rg|ripgrep|grep|egrep|fgrep|ag|ack|Select-String)\b/i,
@@ -39,7 +39,7 @@ function classifyTool(cmd) {
   if (/^git\s+(?:-c\s+\S+\s+)?diff|^gh\s+pr\s+diff/.test(s)) return 'git-diff';
   if (/^git\s+(?:-c\s+\S+\s+)?log/.test(s)) return 'git-log';
   if (/^(rg|ripgrep|grep|egrep|fgrep|ag|ack|select-string|git\s+(?:-c\s+\S+\s+)?grep|find|fd|tree|get-childitem|ls\s+)/.test(s)) return 'search-list';
-  if (/(pytest|unittest|vitest|jest|mocha|cargo\s+test|go\s+test|npm\s+test|pnpm\s+test|yarn\s+test|dotnet\s+test|^node\s+.*(test|spec))/.test(s)) return 'test-runner';
+  if (/(pytest|unittest|vitest|jest|mocha|cargo\s+test|go\s+test|npm\s+test|pnpm\s+test|yarn\s+test|dotnet\s+test|^node\s+.*\b(test|spec)\b)/.test(s)) return 'test-runner';
   if (/(tsc|cargo\s+(build|check|clippy)|eslint|build|lint)/.test(s)) return 'build-lint';
   return 'generic';
 }
@@ -78,8 +78,8 @@ function compressSearchList(lines) {
   const nonEmpty = lines.filter((l) => l.trim());
   const byFile = new Map();
   for (const line of nonEmpty) {
-    const m = line.match(/^([^:\s][^:]*?)(?::\d+[:\s]|$)/);
-    const key = m ? m[1] : '(other)';
+    const m = line.match(/^((?:[a-zA-Z]:)?[^:\r\n]+?)(?::\d+[:\s]|$)/);
+    const key = m ? m[1].trim() : '(other)';
     byFile.set(key, (byFile.get(key) || 0) + 1);
   }
   const topFiles = [...byFile.entries()]
@@ -117,7 +117,7 @@ function compressGitDiff(lines) {
   for (const line of lines) {
     if (line.startsWith('diff --git ')) {
       flushFile();
-      const m = line.match(/b\/(.+)$/);
+      const m = line.match(/^diff --git a\/.+ b\/(.+)$/);
       curFile = m ? m[1] : line;
       out.push(line);
       continue;

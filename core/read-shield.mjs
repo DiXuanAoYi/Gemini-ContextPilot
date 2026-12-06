@@ -5,25 +5,36 @@ import { estimateTokens, getFileReadRecord } from './archive.mjs';
 import { getDataDir } from './paths.mjs';
 
 // One-shot per-session notice: the host only tells the model "arguments were changed", so we explain the rule once.
-function noticeFiles(cid) {
+function noticeFiles(cid, kind = 'read') {
   const safe = String(cid || '').replace(/[^a-zA-Z0-9_-]/g, '');
   if (!safe) return null;
+  const tag = kind === 'dedup' ? 'dedup' : 'read';
   const dir = join(getDataDir(), 'read-shield');
   mkdirSync(dir, { recursive: true });
-  return { pending: join(dir, `${safe}.pending`), notified: join(dir, `${safe}.notified`) };
+  return {
+    pending: join(dir, `${safe}.${tag}.pending`),
+    notified: join(dir, `${safe}.${tag}.notified`),
+  };
 }
 
-export function markReadShieldTriggered(cid) {
-  const f = noticeFiles(cid);
+export function markReadShieldTriggered(cid, kind = 'read') {
+  const f = noticeFiles(cid, kind);
   if (!f || existsSync(f.notified)) return;
-  writeFileSync(f.pending, String(Date.now()));
+  try {
+    writeFileSync(f.pending, String(Date.now()));
+  } catch {}
 }
 
-// Returns true exactly once per session after the shield first truncated a read.
-export function consumeReadShieldNotice(cid) {
-  const f = noticeFiles(cid);
-  if (!f || !existsSync(f.pending) || existsSync(f.notified)) return false;
-  writeFileSync(f.notified, String(Date.now()));
+// Atomic one-shot consume using O_EXCL ('wx') so concurrent hooks never double-fire.
+export function consumeReadShieldNotice(cid, kind = 'read') {
+  const f = noticeFiles(cid, kind);
+  if (!f || !existsSync(f.pending)) return false;
+  try {
+    writeFileSync(f.notified, String(Date.now()), { flag: 'wx' });
+  } catch (err) {
+    if (err?.code === 'EEXIST') return false;
+    return false;
+  }
   try { rmSync(f.pending, { force: true }); } catch {}
   return true;
 }
@@ -57,25 +68,45 @@ function toInt(v) {
 /**
  * Pure planner for the Read Shield. Returns null when the read should pass untouched,
  * otherwise { overwrite, reason, totalLines, shownStart, shownEnd, savedTokens }.
- * Explicit, reasonably sized ranges are never modified.
+ * Explicit, reasonably sized ranges and ByteOffset continuations are never modified.
  */
 export function planReadShield(args = {}, { maxLines = 400 } = {}) {
+  // Never interfere with ByteOffset continuation reads
+  if (toInt(args.ByteOffset) > 0) return null;
+
   const path = String(args.Path || args.AbsolutePath || '');
   if (!path || !existsSync(path)) return null;
   if (BINARY_EXT.has(extname(path).toLowerCase())) return null;
 
   let st;
   try { st = statSync(path); } catch { return null; }
-  if (!st.isFile() || st.size === 0 || st.size > MAX_FILE_BYTES) return null;
+  if (!st.isFile() || st.size === 0) return null;
   if (looksBinary(path)) return null;
+
+  const start = toInt(args.StartLine) || 1;
+  const reqEnd = toInt(args.EndLine);
+
+  // Oversized text files (>20MB): never fail-open; clamp directly without loading full file into RAM
+  if (st.size > MAX_FILE_BYTES) {
+    if (reqEnd > 0 && reqEnd - start + 1 <= maxLines) return null;
+    const shownEnd = start + maxLines - 1;
+    const approxSaved = Math.max(1000, Math.round((st.size - maxLines * 60) / 3.8));
+    return {
+      overwrite: { StartLine: start, EndLine: shownEnd },
+      reason: `[ContextPilot ReadShield] ${path} is ${(st.size / (1024 * 1024)).toFixed(1)}MB; limited to lines ${start}-${shownEnd}. Use StartLine/EndLine (<=${maxLines} lines) or grep first.`,
+      totalLines: Math.max(shownEnd + 1, Math.round(st.size / 60)),
+      shownStart: start,
+      shownEnd,
+      savedTokens: approxSaved,
+    };
+  }
 
   let text;
   try { text = readFileSync(path, 'utf-8'); } catch { return null; }
   const lines = text.split('\n');
   const totalLines = lines.length;
 
-  const start = toInt(args.StartLine) || 1;
-  const end = toInt(args.EndLine) || totalLines;
+  const end = reqEnd || totalLines;
   const effectiveEnd = Math.min(end, totalLines);
   if (effectiveEnd - start + 1 <= maxLines) return null;
 
@@ -94,9 +125,11 @@ export function planReadShield(args = {}, { maxLines = 400 } = {}) {
  * If the exact same file (matching SHA-256) was already read in this session and the model
  * requests an unranged re-read — or a huge range starting from line 1 (>= 250 lines / full file) —
  * clamp to `maxDupLines` (default 30) BEFORE entering context.
- * Targeted small ranges or mid-file ranges (StartLine > 1) are never touched.
+ * Targeted small ranges, mid-file ranges (StartLine > 1), and ByteOffset continuations are never touched.
  */
 export function planDuplicateReadShield(cid, args = {}, { maxDupLines = 30 } = {}) {
+  if (toInt(args.ByteOffset) > 0) return null;
+
   const path = String(args.Path || args.AbsolutePath || '');
   if (!cid || !path || !existsSync(path)) return null;
   if (BINARY_EXT.has(extname(path).toLowerCase())) return null;
@@ -127,7 +160,8 @@ export function planDuplicateReadShield(cid, args = {}, { maxDupLines = 30 } = {
   const lines = buf.toString('utf-8').split('\n');
   if (lines.length <= maxDupLines) return null;
 
-  const cut = lines.slice(maxDupLines).join('\n');
+  const effectiveEnd = reqEnd > 0 ? Math.min(reqEnd, lines.length) : lines.length;
+  const cut = lines.slice(maxDupLines, effectiveEnd).join('\n');
   const savedTokens = cut.length > 64000 ? Math.max(1, Math.round(Buffer.byteLength(cut) / 3.8)) : estimateTokens(cut);
   return {
     overwrite: { StartLine: 1, EndLine: maxDupLines },

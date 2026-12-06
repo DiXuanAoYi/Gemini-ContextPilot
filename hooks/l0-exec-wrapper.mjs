@@ -73,7 +73,12 @@ async function main() {
   child.stdout.on('data', (d) => {
     if (stdoutBytes < MAX_CAPTURE_BYTES) {
       const remain = MAX_CAPTURE_BYTES - stdoutBytes;
-      chunks.push(d.length <= remain ? d : d.subarray(0, remain));
+      if (d.length <= remain) {
+        chunks.push(d);
+      } else {
+        chunks.push(d.subarray(0, remain));
+        truncatedCapture = true;
+      }
       stdoutBytes += d.length;
     } else {
       truncatedCapture = true;
@@ -82,7 +87,12 @@ async function main() {
   child.stderr.on('data', (d) => {
     if (stderrBytes < MAX_CAPTURE_BYTES) {
       const remain = MAX_CAPTURE_BYTES - stderrBytes;
-      errChunks.push(d.length <= remain ? d : d.subarray(0, remain));
+      if (d.length <= remain) {
+        errChunks.push(d);
+      } else {
+        errChunks.push(d.subarray(0, remain));
+        truncatedCapture = true;
+      }
       stderrBytes += d.length;
     } else {
       truncatedCapture = true;
@@ -94,14 +104,15 @@ async function main() {
       errChunks.push(Buffer.from(String(err.message || err) + '\n'));
       resolve(1);
     });
-    child.on('close', (code) => resolve(code ?? 0));
+    child.on('close', (code, signal) => resolve(code ?? (signal ? 128 : 1)));
   });
 
-  const stdoutStr = Buffer.concat(chunks).toString('utf-8');
-  const stderrStr = Buffer.concat(errChunks).toString('utf-8');
+  const truncateNote = '\n[ContextPilot L0] Output exceeded 10MB capture cap; remaining tail was drained and omitted.\n';
+  const stdoutStr = Buffer.concat(chunks).toString('utf-8').replace(/\uFFFD+$/, '');
+  const stderrStr = Buffer.concat(errChunks).toString('utf-8').replace(/\uFFFD+$/, '');
   let combined = stderrStr ? `${stdoutStr}${stdoutStr && !stdoutStr.endsWith('\n') ? '\n' : ''}${stderrStr}` : stdoutStr;
   if (truncatedCapture) {
-    combined += '\n[ContextPilot L0] Output exceeded 10MB capture cap; remaining tail was drained and omitted.\n';
+    combined += truncateNote;
   }
 
   try {
@@ -123,8 +134,9 @@ async function main() {
         'L0',
         `拦截命令输出 "${originalCmd.slice(0, 42)}": ${fmtBytes(res.origBytes)} → ${fmtBytes(res.keptBytes)} (-${saved.ratioPct}%) [${saved.ref}]`
       );
+      const exitTag = exitCode !== 0 ? ` | exit=${exitCode}` : '';
       process.stdout.write(
-        `${res.output}\n\n[ContextPilot L0] ${fmtBytes(res.origBytes)} -> ${fmtBytes(res.keptBytes)} (-${saved.ratioPct}%) | Full raw output archived at ${saved.ref} (recall via context_pilot_restore_ref or context_pilot_search_archive)\n`
+        `${res.output}\n\n[ContextPilot L0] ${fmtBytes(res.origBytes)} -> ${fmtBytes(res.keptBytes)} (-${saved.ratioPct}%)${exitTag} | Full raw output archived at ${saved.ref} (recall via context_pilot_restore_ref or context_pilot_search_archive)\n`
       );
       closeDb();
       process.exit(exitCode);
@@ -136,6 +148,7 @@ async function main() {
 
   if (stdoutStr) process.stdout.write(stdoutStr);
   if (stderrStr) process.stderr.write(stderrStr);
+  if (truncatedCapture) process.stderr.write(truncateNote);
   closeDb();
   process.exit(exitCode);
 }

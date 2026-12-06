@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.8.0
+- Add: **GitHub Release Auto-Update Checker & One-Click Safe Updater** (`core/updater.mjs`, `scripts/update.mjs`, Sidecar banner & `POST /api/update-apply`) — 24h cached read-only version check, SHA-256 archive verification, GitHub origin allowlist, and code-only sync that preserves `plugin_data/context-pilot`.
+- Add: **Unified Model Registry (`core/model-registry.mjs`)** — single source of truth for model ID normalization, effort specs, context hard limits, and split >200K input/output tiered pricing (fixes compound suffix regex `-tiered-high`, `gpt-5-4`/`gpt-4-1` limit matching, and `claude-opus-4-6` spec drift).
+- Add: **MCP Working Memory Read/Delete Tools** — added `context_pilot_list_memory` and `context_pilot_unpin_memory`; added 400-line / 32KB output cap on `context_pilot_restore_ref`, strict `action`/`phase` validation on `context_pilot_compact_handoff`, JSON-RPC 2.0 compliance fixes, and dynamic package version reporting.
+- Add: **Sidecar UX & Diagnostics** — archive modal pagination (`+400 lines`) & copy button, Context Surgeon category filter + batch archive/restore + direct `ref#` preview, one-click Markdown diagnostic report export (`/api/export-report`), narrow sidebar responsive layout (`@media (max-width: 340px)`), Escape-to-close modals, dropdown keyboard navigation, and complete ZH/EN i18n.
+- Perf: External-content FTS5 table migration (halves archive DB storage & eliminates full-scan deletes), multi-term CJK `LIKE` fallback with highlighted snippets, head/tail 64KB + mtime caching in `model-discovery.mjs`, `PostToolUse` matcher narrowed to file tools, `/api/state` revision-based skip, batched SQL metadata lookup in `usage-summary.mjs`, and 24h throttled `pruneArchives`.
+- Security & Reliability Fixes:
+  - Fixed stored XSS in model picker & usage summary (`esc()` + strict model ID character allowlist).
+  - Fixed cross-process SQLite read-modify-write races in `updateSessionState` and `setBlockOverride`, and placed `PRAGMA busy_timeout` before `WAL`.
+  - Fixed `readTailBytes` `Buffer.allocUnsafe` short-read/UTF-8 slicing, WAL mtime awareness in `usage-summary`/`model-discovery`, DST-safe 7-day calendar bucketing, and Scheme C `effectiveTotalTokens` attribution.
+  - Fixed `pre-invocation-guard.mjs` ReadShield early return, `l3_warned_at` reset after `/compact`, separate `l3_rpc_backoff_until`, and `currentModel` preservation in `/api/auto-handoff` & Hook L3 handoff.
+  - Fixed `l0-exec-wrapper.mjs` signal exit code (`128`), 10MB capture truncation boundary flag & exit tag; fixed `read-shield.mjs` `ByteOffset` pass-through & `>20MB` fail-closed clamping; fixed `filter.mjs` word boundaries & Windows drive-letter search paths.
+- Engineering & CI: Upgraded `install.mjs` (Node `>=22.5.0` check, `--target`, stale-file cleanup), `uninstall.mjs` (`--purge`), CI syntax/version/smoke gates, and automated Release `.tar.gz` + `SHA256SUMS.txt` asset publishing.
+
+## 1.7.1
+- Add: **Dynamic Local Model Discovery & Thinking Strength Dual Picker** (`core/model-discovery.mjs`) — auto-discovers models present in local Antigravity conversations with family grouping, context window badges, and effort level selection (`Auto / Low / Medium / High / XHigh`) with automatic tier fallback.
+- Add: **Dual Global/Session Context Cap** — `256K` global default baseline with `200K` initial per-session golden ceiling and one-click cap-only reset.
+- Add: Automated GitHub Release workflow (`.github/workflows/release.yml`).
+
 ## 1.7.0
 - Add: **KV-Cache Shatter Stop-Loss Banner** — `detectCacheAnomaly` now distinguishes mid-session `model_switch` vs `cache_drop` and surfaces a one-click Clean Handoff stop-loss banner whenever high-context sessions (`>= 80K`) lose cache.
 - Add: **Idle TTL Risk Guard** (`detectCacheTtlRisk`) — proactively warns before resuming high-watermark sessions (`>= 100K`) that have been idle `>= 5 min` so users can hand off cleanly instead of paying full-history re-billing.

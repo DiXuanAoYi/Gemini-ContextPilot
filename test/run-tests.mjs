@@ -571,7 +571,7 @@ await test('MCP stdio server handles initialize, tools/list, and tools/call clea
 
   assert.equal(responses.length, 4);
   assert.equal(responses[0].result.serverInfo.name, 'context-pilot');
-  assert.equal(responses[1].result.tools.length, 5);
+  assert.equal(responses[1].result.tools.length, 7);
   assert.ok(responses[2].result.content[0].text.includes('JwtRotationError'));
   assert.ok(responses[3].result.content[0].text.includes('"totalTokens": 208000'));
 });

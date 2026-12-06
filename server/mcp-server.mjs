@@ -1,16 +1,20 @@
 #!/usr/bin/env node
 // Zero-dependency MCP stdio JSON-RPC 2.0 Server for ContextPilot
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import {
   searchArchives,
   getArchiveByRef,
   addMemoryItem,
   listMemoryItems,
+  deleteMemoryItem,
   getSessionState,
   recordEvent,
   closeDb,
 } from '../core/archive.mjs';
 import { loadConfig, saveConfig, PHASE_PRESETS } from '../core/config.mjs';
+import { PLUGIN_ROOT } from '../core/paths.mjs';
 import {
   queryLatestConversationId,
   queryRecentActiveConversations,
@@ -30,12 +34,27 @@ import {
   buildHandoffBrief,
 } from '../core/policy-engine.mjs';
 
-const SERVER_INFO = { name: 'context-pilot', version: '1.0.0' };
+// Guard stdio JSON-RPC stream against accidental console.log from any module
+console.log = (...args) => console.error(...args);
+
+function readPkgVersion() {
+  try {
+    const pkg = JSON.parse(readFileSync(join(PLUGIN_ROOT, 'package.json'), 'utf-8'));
+    return String(pkg?.version || '1.8.0');
+  } catch {
+    return '1.8.0';
+  }
+}
+
+const SERVER_INFO = { name: 'context-pilot', version: readPkgVersion() };
+const SUPPORTED_PROTOCOLS = new Set(['2024-11-05', '2025-03-26', '2025-06-18']);
+const MAX_RESTORE_LINES = 400;
+const MAX_RESTORE_BYTES = 32 * 1024;
 
 const TOOLS = [
   {
     name: 'context_pilot_status',
-    description: 'Inspect real-time Antigravity context watermark, KV-Cache hit rate, active dynamic phase, 6-category token breakdown, and L0-L3 compaction state.',
+    description: 'Inspect real-time Antigravity context watermark, KV-Cache hit rate, active dynamic phase, 6-category token breakdown, pricing, cache anomaly, and L0-L3 compaction state.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -57,14 +76,14 @@ const TOOLS = [
   },
   {
     name: 'context_pilot_restore_ref',
-    description: 'Losslessly retrieve exact line ranges from a compressed/archived ref# handle stored in SQLite FTS5.',
+    description: 'Losslessly retrieve exact line ranges (capped at 400 lines / 32KB per call) from a compressed/archived ref# handle stored in SQLite FTS5.',
     inputSchema: {
       type: 'object',
       required: ['ref'],
       properties: {
         ref: { type: 'string', description: 'Archive reference handle, e.g. ref#l0a3f91b' },
         startLine: { type: 'integer', description: '1-based start line (default 1).' },
-        endLine: { type: 'integer', description: '1-based inclusive end line (default 200).' },
+        endLine: { type: 'integer', description: '1-based inclusive end line (default startLine+199, max +399).' },
         conversationId: { type: 'string', description: 'Optional conversation ID to scope retrieval.' },
       },
     },
@@ -84,6 +103,29 @@ const TOOLS = [
     },
   },
   {
+    name: 'context_pilot_list_memory',
+    description: 'List pinned Working Memory invariants stored for the current conversation.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        conversationId: { type: 'string', description: 'Optional conversation ID.' },
+        limit: { type: 'integer', description: 'Maximum items to return (1-100, default 50).' },
+      },
+    },
+  },
+  {
+    name: 'context_pilot_unpin_memory',
+    description: 'Remove an obsolete or superseded pinned Working Memory item by its numeric ID.',
+    inputSchema: {
+      type: 'object',
+      required: ['id'],
+      properties: {
+        id: { type: 'integer', description: 'Numeric ID of the pinned memory item to delete.' },
+        conversationId: { type: 'string', description: 'Optional conversation ID.' },
+      },
+    },
+  },
+  {
     name: 'context_pilot_compact_handoff',
     description: 'Run a Dry-Run dynamic compaction analysis, switch task phase, write CHECKPOINT.md, or generate a clean 0-token L3 handoff brief & guided /compact command.',
     inputSchema: {
@@ -97,7 +139,7 @@ const TOOLS = [
         phase: {
           type: 'string',
           enum: ['research', 'coding', 'debugging', 'review'],
-          description: 'Optional phase preset when action is set_phase.',
+          description: 'Required phase preset when action is set_phase.',
         },
         conversationId: { type: 'string', description: 'Optional conversation ID.' },
       },
@@ -105,7 +147,6 @@ const TOOLS = [
   },
 ];
 
-// Where the session id came from: 'argument' and 'host-env' are exact; 'latest-guess' is a heuristic and unsafe with parallel sessions.
 function resolveCidSource(explicitCid) {
   if (String(explicitCid || '').trim()) return 'argument';
   if (String(process.env.ANTIGRAVITY_CONVERSATION_ID || '').trim()) return 'host-env';
@@ -117,6 +158,13 @@ function resolveCid(explicitCid) {
 }
 
 function handleToolCall(name, args = {}) {
+  if (typeof name !== 'string' || !name.trim()) {
+    return { isError: true, content: [{ type: 'text', text: 'Tool name must be a non-empty string.' }] };
+  }
+  if (!args || typeof args !== 'object' || Array.isArray(args)) {
+    return { isError: true, content: [{ type: 'text', text: 'Tool arguments must be an object.' }] };
+  }
+
   const cid = resolveCid(args.conversationId);
   const cidSource = resolveCidSource(args.conversationId);
   const recentCandidates = cidSource === 'latest-guess' ? queryRecentActiveConversations(5) : [];
@@ -150,7 +198,11 @@ function handleToolCall(name, args = {}) {
       burnRatePerTurn: usage?.burnRatePerTurn ?? 0,
       compactionCount: usage?.compactionCount ?? 0,
       telemetrySource: usage?.telemetrySource || 'transcript',
-      pricing: estimateSessionPricing(usage?.turnHistory || [], { modelFallback: usage?.model || '', currency: cfg.currency || 'CNY' }),
+      pricing: estimateSessionPricing(usage?.turnHistory || [], {
+        modelFallback: usage?.model || '',
+        currency: cfg.currency || 'CNY',
+        cnyRate: cfg.cnyRate,
+      }),
       cacheAnomaly: detectCacheAnomaly(usage?.turnHistory || []),
       modelLimit: checkCeilingAgainstModel(cfg.maxTokens, { modelName: usage?.model || '', reportedMaxTokens: usage?.reportedMaxTokens ?? null }),
       activePhase,
@@ -159,6 +211,7 @@ function handleToolCall(name, args = {}) {
       thresholds: { l1Pct: cfg.l1Pct, l2Pct: cfg.l2Pct, l3Pct: cfg.l3Pct },
       categories: analysis.categories,
       totalSavedTokens: state.total_saved_tokens || 0,
+      archivedTokens: state.archived_tokens || 0,
       handoffDone: Boolean(state.handoff_done),
       handoffNewConversationId: state.handoff_new_cid || '',
       pinnedMemoryCount: listMemoryItems(cid, 50).length,
@@ -171,9 +224,8 @@ function handleToolCall(name, args = {}) {
 
   if (name === 'context_pilot_search_archive') {
     const rows = searchArchives(args.query || '', {
-      // Scope to the current session only when the host told us which one it is; a guessed "latest" session is unreliable.
       conversationId: args.conversationId || String(process.env.ANTIGRAVITY_CONVERSATION_ID || '').trim(),
-      limit: args.limit || 10,
+      limit: Math.max(1, Math.min(50, Number(args.limit) || 10)),
     });
     if (!rows.length) {
       return { content: [{ type: 'text', text: 'No matching archived records found in SQLite FTS5.' }] };
@@ -185,13 +237,30 @@ function handleToolCall(name, args = {}) {
   }
 
   if (name === 'context_pilot_restore_ref') {
-    const scopedCid = args.conversationId || String(process.env.ANTIGRAVITY_CONVERSATION_ID || '').trim();
-    const rec = getArchiveByRef(args.ref, { startLine: args.startLine, endLine: args.endLine, conversationId: scopedCid });
-    if (!rec) {
-      return { isError: true, content: [{ type: 'text', text: `Archive handle not found${scopedCid ? ' in current session' : ''}: ${args.ref}` }] };
+    const cleanRef = String(args.ref || '').trim();
+    if (!cleanRef) {
+      return { isError: true, content: [{ type: 'text', text: 'ref is required and must be non-empty.' }] };
     }
-    const header = `# ${rec.ref} · ${rec.title}\n# Lines ${rec.startLine}-${rec.endLine} of ${rec.totalLines} (orig ${rec.origTokens} tok)\n\n`;
-    return { content: [{ type: 'text', text: header + rec.content }] };
+    const scopedCid = args.conversationId || String(process.env.ANTIGRAVITY_CONVERSATION_ID || '').trim();
+    const startLine = Math.max(1, Number(args.startLine) || 1);
+    const requestedEnd = Number(args.endLine) || (startLine + 199);
+    const cappedEnd = Math.min(requestedEnd, startLine + MAX_RESTORE_LINES - 1);
+    const rec = getArchiveByRef(cleanRef, { startLine, endLine: cappedEnd, conversationId: scopedCid });
+    if (!rec) {
+      return { isError: true, content: [{ type: 'text', text: `Archive handle not found${scopedCid ? ' in current session' : ''}: ${cleanRef}` }] };
+    }
+    let body = rec.content;
+    let byteCapped = false;
+    if (Buffer.byteLength(body, 'utf-8') > MAX_RESTORE_BYTES) {
+      body = Buffer.from(body, 'utf-8').subarray(0, MAX_RESTORE_BYTES).toString('utf-8').replace(/\uFFFD+$/, '');
+      byteCapped = true;
+    }
+    const hasMore = rec.endLine < rec.totalLines || byteCapped;
+    const moreHint = hasMore
+      ? `\n# [Truncated to protect context; pass startLine=${rec.endLine + 1} to continue]`
+      : '';
+    const header = `# ${rec.ref} · ${rec.title}\n# Lines ${rec.startLine}-${rec.endLine} of ${rec.totalLines} (orig ${rec.origTokens} tok)${moreHint}\n\n`;
+    return { content: [{ type: 'text', text: header + body }] };
   }
 
   if (name === 'context_pilot_pin_memory') {
@@ -218,9 +287,52 @@ function handleToolCall(name, args = {}) {
     };
   }
 
+  if (name === 'context_pilot_list_memory') {
+    const limit = Math.max(1, Math.min(100, Number(args.limit) || 50));
+    const items = listMemoryItems(cid || 'global', limit);
+    return {
+      content: [{
+        type: 'text',
+        text: JSON.stringify({
+          conversationId: cid || 'global',
+          conversationResolvedBy: cidSource,
+          count: items.length,
+          items,
+        }, null, 2),
+      }],
+    };
+  }
+
+  if (name === 'context_pilot_unpin_memory') {
+    const idNum = Number(args.id);
+    if (!Number.isSafeInteger(idNum) || idNum <= 0) {
+      return { isError: true, content: [{ type: 'text', text: 'id must be a positive integer.' }] };
+    }
+    const ok = deleteMemoryItem(idNum, cid || 'global');
+    if (!ok) {
+      return { isError: true, content: [{ type: 'text', text: `Memory item #${idNum} not found in session ${String(cid || 'global').slice(0, 8)}.` }] };
+    }
+    recordEvent(cid || 'global', 'PIN', `模型移除已过时记忆 #${idNum}`);
+    return { content: [{ type: 'text', text: `Unpinned memory item #${idNum}.` }] };
+  }
+
   if (name === 'context_pilot_compact_handoff') {
-    const action = args.action || 'dry_run';
-    if (action === 'set_phase' && args.phase && PHASE_PRESETS[args.phase]) {
+    const action = args.action === undefined ? 'dry_run' : String(args.action);
+    const validActions = new Set(['dry_run', 'checkpoint', 'handoff_brief', 'set_phase']);
+    if (!validActions.has(action)) {
+      return {
+        isError: true,
+        content: [{ type: 'text', text: `Invalid action "${action}". Expected one of: dry_run, checkpoint, handoff_brief, set_phase.` }],
+      };
+    }
+
+    if (action === 'set_phase') {
+      if (!args.phase || !PHASE_PRESETS[args.phase]) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: `Invalid or missing phase "${args.phase || ''}". Expected one of: ${Object.keys(PHASE_PRESETS).join(', ')}.` }],
+        };
+      }
       const updated = saveConfig({ phase: args.phase, autoDetectPhase: false }, { conversationId: cid });
       recordEvent(cid || 'global', 'PHASE', `切换动态阶段至 ${PHASE_PRESETS[args.phase].nameZh} (L1=${updated.l1Pct}% / L2=${updated.l2Pct}% / L3=${updated.l3Pct}%)`);
       return { content: [{ type: 'text', text: `Switched dynamic phase to ${args.phase}. Thresholds: L1=${updated.l1Pct}%, L2=${updated.l2Pct}%, L3=${updated.l3Pct}%.` }] };
@@ -277,24 +389,26 @@ rl.on('line', (line) => {
     send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
     return;
   }
-  if (!req || typeof req !== 'object' || Array.isArray(req)) {
-    send({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } });
+  if (!req || typeof req !== 'object' || Array.isArray(req) || typeof req.method !== 'string') {
+    send({ jsonrpc: '2.0', id: req?.id ?? null, error: { code: -32600, message: 'Invalid Request' } });
     return;
   }
 
   const { id, method, params } = req;
-  // Notifications have no id
-  if (id === undefined || id === null) {
+  // JSON-RPC 2.0 Notifications omit "id" (id: null still requires a response)
+  if (id === undefined) {
     return;
   }
 
   try {
     if (method === 'initialize') {
+      const requested = String(params?.protocolVersion || '');
+      const negotiated = SUPPORTED_PROTOCOLS.has(requested) ? requested : '2024-11-05';
       send({
         jsonrpc: '2.0',
         id,
         result: {
-          protocolVersion: params?.protocolVersion || '2024-11-05',
+          protocolVersion: negotiated,
           capabilities: { tools: {} },
           serverInfo: SERVER_INFO,
         },
@@ -304,7 +418,11 @@ rl.on('line', (line) => {
     } else if (method === 'tools/list') {
       send({ jsonrpc: '2.0', id, result: { tools: TOOLS } });
     } else if (method === 'tools/call') {
-      const result = handleToolCall(params?.name, params?.arguments || {});
+      if (!params || typeof params !== 'object' || typeof params.name !== 'string') {
+        send({ jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid params: tool name is required' } });
+        return;
+      }
+      const result = handleToolCall(params.name, params.arguments ?? {});
       send({ jsonrpc: '2.0', id, result });
     } else if (method === 'resources/list') {
       send({ jsonrpc: '2.0', id, result: { resources: [] } });
@@ -314,10 +432,14 @@ rl.on('line', (line) => {
       send({ jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } });
     }
   } catch (err) {
-    send({ jsonrpc: '2.0', id, error: { code: -32000, message: err?.message || 'Internal error' } });
+    send({ jsonrpc: '2.0', id, error: { code: -32603, message: err?.message || 'Internal error' } });
   }
 });
 
-rl.on('close', () => {
+const shutdown = () => {
   closeDb();
-});
+  process.exit(0);
+};
+rl.on('close', () => { closeDb(); });
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);

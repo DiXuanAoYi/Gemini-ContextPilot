@@ -1,16 +1,17 @@
 import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { platform } from 'node:os';
-import { resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { getArchiveDbPath } from './paths.mjs';
+import { getArchiveDbPath, getDataDir } from './paths.mjs';
 
 let cachedDb = null;
 let cachedDbPath = '';
 
 function ensureSchema(db) {
   db.exec(`
-    PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 3000;
+    PRAGMA journal_mode = WAL;
 
     CREATE TABLE IF NOT EXISTS archives (
       ref TEXT PRIMARY KEY,
@@ -26,15 +27,6 @@ function ensureSchema(db) {
       kept_tokens INTEGER NOT NULL,
       sha256 TEXT NOT NULL,
       created_at INTEGER NOT NULL
-    );
-
-    CREATE VIRTUAL TABLE IF NOT EXISTS archives_fts USING fts5(
-      ref UNINDEXED,
-      conversation_id UNINDEXED,
-      title,
-      summary,
-      raw_content,
-      tokenize = 'unicode61'
     );
 
     CREATE TABLE IF NOT EXISTS block_overrides (
@@ -75,7 +67,9 @@ function ensureSchema(db) {
       handoff_new_cid TEXT NOT NULL DEFAULT '',
       handoff_at INTEGER NOT NULL DEFAULT 0,
       l3_warned_at INTEGER NOT NULL DEFAULT 0,
+      l3_rpc_backoff_until INTEGER NOT NULL DEFAULT 0,
       total_saved_tokens INTEGER NOT NULL DEFAULT 0,
+      archived_tokens INTEGER NOT NULL DEFAULT 0,
       detected_phase TEXT NOT NULL DEFAULT '',
       updated_at INTEGER NOT NULL
     );
@@ -114,6 +108,51 @@ function ensureSchema(db) {
   if (!cols.some((c) => c.name === 'l3_warned_at')) {
     db.exec('ALTER TABLE session_state ADD COLUMN l3_warned_at INTEGER NOT NULL DEFAULT 0;');
   }
+  if (!cols.some((c) => c.name === 'l3_rpc_backoff_until')) {
+    db.exec('ALTER TABLE session_state ADD COLUMN l3_rpc_backoff_until INTEGER NOT NULL DEFAULT 0;');
+  }
+  if (!cols.some((c) => c.name === 'archived_tokens')) {
+    db.exec('ALTER TABLE session_state ADD COLUMN archived_tokens INTEGER NOT NULL DEFAULT 0;');
+  }
+
+  // External-content FTS5 table migration (halves storage & avoids full-scan deletes)
+  const ftsMeta = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'archives_fts'").get();
+  if (!ftsMeta || !String(ftsMeta.sql || '').includes("content='archives'")) {
+    db.exec(`
+      DROP TRIGGER IF EXISTS archives_fts_ai;
+      DROP TRIGGER IF EXISTS archives_fts_ad;
+      DROP TRIGGER IF EXISTS archives_fts_au;
+      DROP TABLE IF EXISTS archives_fts;
+
+      CREATE VIRTUAL TABLE archives_fts USING fts5(
+        title,
+        summary,
+        raw_content,
+        content='archives',
+        content_rowid='rowid',
+        tokenize = 'unicode61'
+      );
+
+      CREATE TRIGGER archives_fts_ai AFTER INSERT ON archives BEGIN
+        INSERT INTO archives_fts(rowid, title, summary, raw_content)
+        VALUES (new.rowid, new.title, new.summary, new.raw_content);
+      END;
+
+      CREATE TRIGGER archives_fts_ad AFTER DELETE ON archives BEGIN
+        INSERT INTO archives_fts(archives_fts, rowid, title, summary, raw_content)
+        VALUES ('delete', old.rowid, old.title, old.summary, old.raw_content);
+      END;
+
+      CREATE TRIGGER archives_fts_au AFTER UPDATE ON archives BEGIN
+        INSERT INTO archives_fts(archives_fts, rowid, title, summary, raw_content)
+        VALUES ('delete', old.rowid, old.title, old.summary, old.raw_content);
+        INSERT INTO archives_fts(rowid, title, summary, raw_content)
+        VALUES (new.rowid, new.title, new.summary, new.raw_content);
+      END;
+
+      INSERT INTO archives_fts(archives_fts) VALUES('rebuild');
+    `);
+  }
 }
 
 export function getDb() {
@@ -122,6 +161,7 @@ export function getDb() {
   if (cachedDb) {
     try { cachedDb.close(); } catch {}
   }
+  mkdirSync(dirname(dbPath), { recursive: true });
   const db = new DatabaseSync(dbPath);
   ensureSchema(db);
   cachedDb = db;
@@ -208,7 +248,6 @@ export function pruneArchives({ maxAgeDays = 30, maxRows = 5000 } = {}) {
   const db = getDb();
   const cutoff = Date.now() - maxAgeDays * 86400000;
   const del = (where, ...params) => {
-    db.prepare(`DELETE FROM archives_fts WHERE ref IN (SELECT ref FROM archives WHERE ${where})`).run(...params);
     return Number(db.prepare(`DELETE FROM archives WHERE ${where}`).run(...params).changes || 0);
   };
   let removed = 0;
@@ -231,6 +270,20 @@ export function pruneArchives({ maxAgeDays = 30, maxRows = 5000 } = {}) {
     try { db.exec('ROLLBACK'); } catch {}
     throw err;
   }
+
+  // Also prune stale read-shield marker files
+  try {
+    const shieldDir = join(getDataDir(), 'read-shield');
+    if (existsSync(shieldDir)) {
+      for (const name of readdirSync(shieldDir)) {
+        const fp = join(shieldDir, name);
+        try {
+          if (statSync(fp).mtimeMs < cutoff) rmSync(fp, { force: true });
+        } catch {}
+      }
+    }
+  } catch {}
+
   return removed;
 }
 
@@ -252,23 +305,23 @@ export function saveArchive({
   const keptBytes = Buffer.byteLength(kept, 'utf-8');
   const origTokens = estimateTokens(raw);
   const keptTokens = estimateTokens(kept);
-  const finalRef = ref || makeUniqueRef(db, tier.toLowerCase().slice(0, 2), raw);
   const now = Date.now();
 
+  let finalRef = ref;
+  let existed = false;
   db.exec('BEGIN IMMEDIATE');
   try {
+    if (!finalRef) {
+      finalRef = makeUniqueRef(db, tier.toLowerCase().slice(0, 2), raw);
+    } else {
+      existed = Boolean(db.prepare('SELECT 1 FROM archives WHERE ref = ? LIMIT 1').get(finalRef));
+    }
     const insertMain = db.prepare(`
       INSERT OR REPLACE INTO archives
       (ref, conversation_id, tier, category, title, summary, raw_content, orig_bytes, kept_bytes, orig_tokens, kept_tokens, sha256, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     insertMain.run(finalRef, conversationId, tier, category, title, summary || kept.slice(0, 400), raw, origBytes, keptBytes, origTokens, keptTokens, sha, now);
-
-    db.prepare('DELETE FROM archives_fts WHERE ref = ?').run(finalRef);
-    db.prepare(`
-      INSERT INTO archives_fts (ref, conversation_id, title, summary, raw_content)
-      VALUES (?, ?, ?, ?, ?)
-    `).run(finalRef, conversationId, title, summary || kept.slice(0, 400), raw);
     db.exec('COMMIT');
   } catch (err) {
     try { db.exec('ROLLBACK'); } catch {}
@@ -276,8 +329,13 @@ export function saveArchive({
   }
 
   const saved = Math.max(0, origTokens - keptTokens);
-  if (saved > 0) {
-    addSavedTokens(conversationId, saved);
+  if (saved > 0 && !existed) {
+    const isTrueShield = /^l0|read|dedup/i.test(String(tier || ''));
+    if (isTrueShield) {
+      addSavedTokens(conversationId, saved);
+    } else {
+      addArchivedTokens(conversationId, saved);
+    }
   }
 
   return {
@@ -305,6 +363,29 @@ function escapeLike(str) {
   return String(str || '').replace(/[\\%_]/g, (m) => `\\${m}`);
 }
 
+function buildLikeSnippet(text, terms) {
+  const s = String(text || '');
+  if (!s) return '';
+  const lower = s.toLowerCase();
+  let hitIdx = -1;
+  let hitTerm = '';
+  for (const t of terms) {
+    const idx = lower.indexOf(t.toLowerCase());
+    if (idx !== -1 && (hitIdx === -1 || idx < hitIdx)) {
+      hitIdx = idx;
+      hitTerm = s.slice(idx, idx + t.length);
+    }
+  }
+  if (hitIdx === -1) return s.slice(0, 140);
+  const start = Math.max(0, hitIdx - 45);
+  const end = Math.min(s.length, hitIdx + hitTerm.length + 75);
+  const prefix = start > 0 ? '… ' : '';
+  const suffix = end < s.length ? ' …' : '';
+  const seg = s.slice(start, end);
+  const rel = hitIdx - start;
+  return `${prefix}${seg.slice(0, rel)}«${seg.slice(rel, rel + hitTerm.length)}»${seg.slice(rel + hitTerm.length)}${suffix}`;
+}
+
 export function searchArchives(query, { conversationId = '', limit = 20 } = {}) {
   const db = getDb();
   const safeLimit = Math.max(1, Math.min(100, Number(limit) || 20));
@@ -321,39 +402,44 @@ export function searchArchives(query, { conversationId = '', limit = 20 } = {}) 
   }
 
   const likeFallback = () => {
-    const like = `%${escapeLike(String(query || '').trim())}%`;
-    if (conversationId) {
-      return db.prepare(`
-        SELECT ref, conversation_id, tier, category, title, summary, orig_bytes, kept_bytes, orig_tokens, kept_tokens, created_at
-        FROM archives
-        WHERE (conversation_id = ? OR conversation_id = 'global')
-          AND (title LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\' OR raw_content LIKE ? ESCAPE '\\')
-        ORDER BY created_at DESC LIMIT ?
-      `).all(conversationId, like, like, like, safeLimit);
+    const rawQ = String(query || '').trim();
+    const terms = rawQ.split(/\s+/).filter(Boolean).slice(0, 5);
+    const clauses = terms.map(() => `(title LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\' OR raw_content LIKE ? ESCAPE '\\')`);
+    const likeParams = [];
+    for (const t of terms) {
+      const p = `%${escapeLike(t)}%`;
+      likeParams.push(p, p, p);
     }
-    return db.prepare(`
-      SELECT ref, conversation_id, tier, category, title, summary, orig_bytes, kept_bytes, orig_tokens, kept_tokens, created_at
+    const whereScope = conversationId ? `(conversation_id = ? OR conversation_id = 'global') AND ` : '';
+    const sql = `
+      SELECT ref, conversation_id, tier, category, title, summary, raw_content, orig_bytes, kept_bytes, orig_tokens, kept_tokens, created_at
       FROM archives
-      WHERE (title LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\' OR raw_content LIKE ? ESCAPE '\\')
+      WHERE ${whereScope}${clauses.join(' AND ')}
       ORDER BY created_at DESC LIMIT ?
-    `).all(like, like, like, safeLimit);
+    `;
+    const params = conversationId ? [conversationId, ...likeParams, safeLimit] : [...likeParams, safeLimit];
+    const rows = db.prepare(sql).all(...params);
+    return rows.map(({ raw_content, ...rest }) => ({
+      ...rest,
+      match_snippet: buildLikeSnippet(raw_content || rest.summary || rest.title, terms),
+    }));
   };
 
   try {
     const sql = conversationId
       ? `SELECT a.ref, a.conversation_id, a.tier, a.category, a.title, a.summary,
                 a.orig_bytes, a.kept_bytes, a.orig_tokens, a.kept_tokens, a.created_at,
-                snippet(archives_fts, 4, '«', '»', ' … ', 24) AS match_snippet
+                snippet(archives_fts, 2, '«', '»', ' … ', 24) AS match_snippet
          FROM archives_fts
-         JOIN archives a ON a.ref = archives_fts.ref
+         JOIN archives a ON a.rowid = archives_fts.rowid
          WHERE archives_fts MATCH ? AND (a.conversation_id = ? OR a.conversation_id = 'global')
          ORDER BY bm25(archives_fts)
          LIMIT ?`
       : `SELECT a.ref, a.conversation_id, a.tier, a.category, a.title, a.summary,
                 a.orig_bytes, a.kept_bytes, a.orig_tokens, a.kept_tokens, a.created_at,
-                snippet(archives_fts, 4, '«', '»', ' … ', 24) AS match_snippet
+                snippet(archives_fts, 2, '«', '»', ' … ', 24) AS match_snippet
          FROM archives_fts
-         JOIN archives a ON a.ref = archives_fts.ref
+         JOIN archives a ON a.rowid = archives_fts.rowid
          WHERE archives_fts MATCH ?
          ORDER BY bm25(archives_fts)
          LIMIT ?`;
@@ -399,15 +485,28 @@ export function getArchiveByRef(ref, { startLine = 1, endLine = 200, conversatio
 
 export function setBlockOverride(conversationId, blockId, { pinned, masked, ref }) {
   const db = getDb();
-  const existing = db.prepare('SELECT * FROM block_overrides WHERE conversation_id = ? AND block_id = ?').get(conversationId, blockId);
-  const nextPinned = pinned !== undefined ? (pinned ? 1 : 0) : (existing?.pinned || 0);
-  const nextMasked = masked !== undefined ? (masked ? 1 : 0) : (existing?.masked || 0);
-  const nextRef = ref !== undefined ? String(ref) : (existing?.ref || '');
-  db.prepare(`
-    INSERT OR REPLACE INTO block_overrides (conversation_id, block_id, pinned, masked, ref, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `).run(conversationId, blockId, nextPinned, nextMasked, nextRef, Date.now());
-  return { conversationId, blockId, pinned: Boolean(nextPinned), masked: Boolean(nextMasked), ref: nextRef };
+  const now = Date.now();
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const existing = db.prepare('SELECT * FROM block_overrides WHERE conversation_id = ? AND block_id = ?').get(conversationId, blockId);
+    const nextPinned = pinned !== undefined ? (pinned ? 1 : 0) : (existing?.pinned || 0);
+    const nextMasked = masked !== undefined ? (masked ? 1 : 0) : (existing?.masked || 0);
+    const nextRef = ref !== undefined ? String(ref) : (existing?.ref || '');
+    db.prepare(`
+      INSERT INTO block_overrides (conversation_id, block_id, pinned, masked, ref, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(conversation_id, block_id) DO UPDATE SET
+        pinned = excluded.pinned,
+        masked = excluded.masked,
+        ref = excluded.ref,
+        updated_at = excluded.updated_at
+    `).run(conversationId, blockId, nextPinned, nextMasked, nextRef, now);
+    db.exec('COMMIT');
+    return { conversationId, blockId, pinned: Boolean(nextPinned), masked: Boolean(nextMasked), ref: nextRef };
+  } catch (err) {
+    try { db.exec('ROLLBACK'); } catch {}
+    throw err;
+  }
 }
 
 export function getBlockOverrides(conversationId) {
@@ -517,28 +616,35 @@ export function getSessionState(conversationId) {
   return db.prepare('SELECT * FROM session_state WHERE conversation_id = ?').get(conversationId);
 }
 
-export function updateSessionState(conversationId, patch) {
-  const cur = getSessionState(conversationId);
+const ALLOWED_STATE_COLS = new Set([
+  'last_l1_tokens',
+  'last_l2_tokens',
+  'handoff_done',
+  'handoff_new_cid',
+  'handoff_at',
+  'l3_warned_at',
+  'l3_rpc_backoff_until',
+  'total_saved_tokens',
+  'archived_tokens',
+  'detected_phase',
+]);
+
+export function updateSessionState(conversationId, patch = {}) {
   const db = getDb();
-  const next = {
-    last_l1_tokens: patch.last_l1_tokens ?? cur.last_l1_tokens,
-    last_l2_tokens: patch.last_l2_tokens ?? cur.last_l2_tokens,
-    handoff_done: patch.handoff_done ?? cur.handoff_done,
-    handoff_new_cid: patch.handoff_new_cid ?? cur.handoff_new_cid,
-    handoff_at: patch.handoff_at ?? cur.handoff_at,
-    l3_warned_at: patch.l3_warned_at ?? cur.l3_warned_at ?? 0,
-    total_saved_tokens: patch.total_saved_tokens ?? cur.total_saved_tokens,
-    detected_phase: patch.detected_phase ?? cur.detected_phase,
-  };
-  db.prepare(`
-    UPDATE session_state
-    SET last_l1_tokens = ?, last_l2_tokens = ?, handoff_done = ?, handoff_new_cid = ?,
-        handoff_at = ?, l3_warned_at = ?, total_saved_tokens = ?, detected_phase = ?, updated_at = ?
-    WHERE conversation_id = ?
-  `).run(
-    next.last_l1_tokens, next.last_l2_tokens, next.handoff_done, next.handoff_new_cid,
-    next.handoff_at, next.l3_warned_at, next.total_saved_tokens, next.detected_phase, Date.now(), conversationId
-  );
+  const now = Date.now();
+  const sets = [];
+  const params = [];
+  for (const [k, v] of Object.entries(patch || {})) {
+    if (v === undefined || !ALLOWED_STATE_COLS.has(k)) continue;
+    sets.push(`${k} = ?`);
+    params.push(v);
+  }
+  db.prepare('INSERT OR IGNORE INTO session_state (conversation_id, updated_at) VALUES (?, ?)').run(conversationId, now);
+  if (sets.length > 0) {
+    sets.push('updated_at = ?');
+    params.push(now, conversationId);
+    db.prepare(`UPDATE session_state SET ${sets.join(', ')} WHERE conversation_id = ?`).run(...params);
+  }
   return getSessionState(conversationId);
 }
 
@@ -583,6 +689,19 @@ export function addSavedTokens(conversationId, delta) {
   db.prepare(`
     UPDATE session_state
     SET total_saved_tokens = total_saved_tokens + ?, updated_at = ?
+    WHERE conversation_id = ?
+  `).run(inc, now, conversationId);
+}
+
+export function addArchivedTokens(conversationId, delta) {
+  const inc = Math.round(Number(delta) || 0);
+  if (!conversationId || inc <= 0) return;
+  const db = getDb();
+  const now = Date.now();
+  db.prepare('INSERT OR IGNORE INTO session_state (conversation_id, updated_at) VALUES (?, ?)').run(conversationId, now);
+  db.prepare(`
+    UPDATE session_state
+    SET archived_tokens = archived_tokens + ?, updated_at = ?
     WHERE conversation_id = ?
   `).run(inc, now, conversationId);
 }

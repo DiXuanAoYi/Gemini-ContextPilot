@@ -1,9 +1,14 @@
 {
   "name": "context-pilot",
   "displayName": "ContextPilot",
-  "version": "1.7.1",
-  "description": "上下文水位监控、L0–L3 分层压缩与无损交接 — Zero-dependency context watermark monitor, L0-L3 tiered shield & archive, A/B benchmark, and clean handoff plugin for Google Antigravity.",
+  "version": "1.8.0",
+  "description": "上下文水位监控、L0–L3 分层压缩、自动更新与无损交接 — Zero-dependency context watermark monitor, L0-L3 tiered shield & archive, A/B benchmark, auto-update, and clean handoff plugin for Google Antigravity.",
   "author": "DiXuanAoYi",
+  "homepage": "https://github.com/DiXuanAoYi/Gemini-ContextPilot#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/DiXuanAoYi/Gemini-ContextPilot.git"
+  },
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "打开 ContextPilot 侧边栏，查看当前上下文点阵水位、KV 缓存命中率与动态压缩策略",

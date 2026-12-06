@@ -1,6 +1,6 @@
 {
   "name": "context-pilot",
-  "version": "1.7.1",
+  "version": "1.8.0",
   "type": "module",
   "license": "MIT",
   "author": "DiXuanAoYi",
@@ -24,9 +24,10 @@
     "plugin"
   ],
   "scripts": {
-    "test": "node test/run-tests.mjs",
+    "test": "node test/run-tests.mjs && node --test test/v180.test.mjs",
     "install-plugin": "node scripts/install.mjs",
-    "uninstall-plugin": "node scripts/uninstall.mjs"
+    "uninstall-plugin": "node scripts/uninstall.mjs",
+    "update-plugin": "node scripts/update.mjs"
   },
   "engines": {
     "node": ">=22.5.0"

@@ -3,19 +3,28 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { estimateTokens, getBlockOverrides } from './archive.mjs';
 import { readNativeConversationDb } from './native-db.mjs';
-import { BRAIN_DIR, SUMMARY_DB_PATH, getTranscriptPath, getConversationDbPath } from './paths.mjs';
+import { getBrainDir, getSummaryDbPath, getTranscriptPath, getConversationDbPath } from './paths.mjs';
 
 const usageCache = new Map();
 const blocksCache = new Map();
 
 export function readTailBytes(filePath, fileSize, maxBytes) {
   const readLen = Math.min(fileSize, maxBytes);
+  if (readLen <= 0) return '';
+  const startOffset = Math.max(0, fileSize - readLen);
   const buf = Buffer.allocUnsafe(readLen);
   let fd = null;
   try {
     fd = openSync(filePath, 'r');
-    readSync(fd, buf, 0, readLen, Math.max(0, fileSize - readLen));
-    return buf.toString('utf-8');
+    const bytesRead = readSync(fd, buf, 0, readLen, startOffset);
+    if (bytesRead <= 0) return '';
+    let text = buf.subarray(0, bytesRead).toString('utf-8');
+    // When slicing mid-file, drop the first potentially truncated UTF-8/JSONL line fragment
+    if (startOffset > 0) {
+      const nl = text.indexOf('\n');
+      if (nl !== -1) text = text.slice(nl + 1);
+    }
+    return text;
   } catch {
     return '';
   } finally {
@@ -61,13 +70,15 @@ const summaryMetaCache = new Map();
 let latestCidCache = { stamp: '', value: '' };
 
 function getSummaryDbStamp() {
-  return [SUMMARY_DB_PATH, `${SUMMARY_DB_PATH}-wal`]
+  const dbPath = getSummaryDbPath();
+  return [dbPath, `${dbPath}-wal`]
     .map((p) => { try { const s = statSync(p); return `${s.mtimeMs}:${s.size}`; } catch { return ''; } })
     .join('|');
 }
 
 export function queryConversationMeta(cid) {
-  if (!cid || !existsSync(SUMMARY_DB_PATH)) return null;
+  const dbPath = getSummaryDbPath();
+  if (!cid || !existsSync(dbPath)) return null;
   const safeId = String(cid).replace(/[^a-zA-Z0-9_-]/g, '');
   if (!safeId) return null;
   const stamp = getSummaryDbStamp();
@@ -76,7 +87,7 @@ export function queryConversationMeta(cid) {
 
   let db = null;
   try {
-    db = new DatabaseSync(SUMMARY_DB_PATH, { readOnly: true });
+    db = new DatabaseSync(dbPath, { readOnly: true });
     try { db.exec('PRAGMA busy_timeout = 1000;'); } catch {}
     const row = db.prepare(`
       SELECT conversation_id, title, preview, project_id, step_count, not_fully_idle, last_modified_time
@@ -110,12 +121,13 @@ export function conversationExists(cid) {
 
 export function queryLatestConversationId() {
   // Primary: conversation_summaries.db via node:sqlite
-  if (existsSync(SUMMARY_DB_PATH)) {
+  const dbPath = getSummaryDbPath();
+  if (existsSync(dbPath)) {
     const stamp = getSummaryDbStamp();
     if (latestCidCache.stamp === stamp && latestCidCache.value) return latestCidCache.value;
     let db = null;
     try {
-      db = new DatabaseSync(SUMMARY_DB_PATH, { readOnly: true });
+      db = new DatabaseSync(dbPath, { readOnly: true });
       try { db.exec('PRAGMA busy_timeout = 1000;'); } catch {}
       const row = db.prepare(`
         SELECT conversation_id
@@ -140,18 +152,21 @@ export function queryLatestConversationId() {
 
   // Fallback: scan BRAIN_DIR for most recently modified transcript.jsonl
   try {
-    if (!existsSync(BRAIN_DIR)) return '';
+    const brainDir = getBrainDir();
+    if (!existsSync(brainDir)) return '';
     let bestCid = '';
     let bestMtime = 0;
-    for (const entry of readdirSync(BRAIN_DIR, { withFileTypes: true })) {
+    for (const entry of readdirSync(brainDir, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
-      const tp = join(BRAIN_DIR, entry.name, '.system_generated', 'logs', 'transcript.jsonl');
+      const tp = join(brainDir, entry.name, '.system_generated', 'logs', 'transcript.jsonl');
       if (!existsSync(tp)) continue;
-      const st = statSync(tp);
-      if (st.mtimeMs > bestMtime) {
-        bestMtime = st.mtimeMs;
-        bestCid = entry.name;
-      }
+      try {
+        const st = statSync(tp);
+        if (st.mtimeMs > bestMtime) {
+          bestMtime = st.mtimeMs;
+          bestCid = entry.name;
+        }
+      } catch {}
     }
     return bestCid;
   } catch {
@@ -159,12 +174,48 @@ export function queryLatestConversationId() {
   }
 }
 
+export function queryConversationMetaBatch(cids = []) {
+  const map = new Map();
+  const list = [...new Set((Array.isArray(cids) ? cids : []).filter(Boolean))];
+  if (!list.length) return map;
+  const dbPath = getSummaryDbPath();
+  if (!existsSync(dbPath)) return map;
+  let db = null;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    try { db.exec('PRAGMA busy_timeout = 1000;'); } catch {}
+    const placeholders = list.map(() => '?').join(',');
+    const rows = db.prepare(`
+      SELECT conversation_id, title, step_count, last_modified_time, not_fully_idle
+      FROM conversation_summaries
+      WHERE conversation_id IN (${placeholders})
+    `).all(...list);
+    for (const r of rows) {
+      if (r?.conversation_id) {
+        map.set(String(r.conversation_id), {
+          title: r.title || '',
+          stepCount: Number(r.step_count || 0),
+          lastModifiedMs: Number(r.last_modified_time || 0),
+          running: Number(r.not_fully_idle || 0) === 1,
+        });
+      }
+    }
+  } catch {}
+  finally {
+    if (db) {
+      try { db.close(); } catch {}
+    }
+  }
+  return map;
+}
+
 export function queryRecentActiveConversations(limit = 5, activeWithinMs = 15 * 60 * 1000) {
   const safeLimit = Math.max(1, Math.min(20, Number(limit) || 5));
-  if (existsSync(SUMMARY_DB_PATH)) {
+  const dbPath = getSummaryDbPath();
+  if (existsSync(dbPath)) {
     let db = null;
     try {
-      db = new DatabaseSync(SUMMARY_DB_PATH, { readOnly: true });
+      db = new DatabaseSync(dbPath, { readOnly: true });
       try { db.exec('PRAGMA busy_timeout = 1000;'); } catch {}
       const rows = db.prepare(`
         SELECT conversation_id, title, last_modified_time, not_fully_idle
@@ -498,12 +549,19 @@ export function reconcileNativeBreakdown(analysis, usage) {
     }
   }
 
-  // Enrich blocks with exact host step tokens when available & extract Top 5 Token Hogs
+  // Enrich blocks with exact host step tokens when available (split proportionally if multiple blocks share a step)
+  const stepBlockTotals = new Map();
+  for (const b of blocks) {
+    if (b.immutable || b.status === 'masked') continue;
+    stepBlockTotals.set(b.stepIndex, (stepBlockTotals.get(b.stepIndex) || 0) + Math.max(1, b.tokens || 0));
+  }
   const enrichedBlocks = blocks.map((b) => {
     if (b.immutable) return b;
     const exact = exactStepTokMap.get(b.stepIndex);
     if (exact > 0 && b.status !== 'masked') {
-      return { ...b, tokens: exact, origTokens: exact };
+      const denom = stepBlockTotals.get(b.stepIndex) || Math.max(1, b.tokens || 1);
+      const share = denom > 0 ? Math.max(1, Math.round((exact * Math.max(1, b.tokens || 1)) / denom)) : exact;
+      return { ...b, tokens: share, origTokens: share };
     }
     return b;
   });
@@ -628,11 +686,14 @@ export function analyzeTranscript(cid, { explicitTranscriptPath = '', totalToken
           if (/write_file|edit_file|replace_file|multi_replace/i.test(name) && pathArg) {
             modifiedFilesSet.add(String(pathArg));
           }
-          pendingTools.push({
+          const callId = String(tc.id || tc.tool_call_id || '');
+          const toolEntry = {
+            id: callId,
             name,
             category: classifyToolCall(name),
             label: pathArg ? `${name}: ${pathArg}` : (cmdArg ? `${name}: ${smartTruncate(String(cmdArg), 60)}` : name),
-          });
+          };
+          pendingTools.push(toolEntry);
         }
 
         const respText = content.trim();
@@ -645,13 +706,21 @@ export function analyzeTranscript(cid, { explicitTranscriptPath = '', totalToken
             category: 'chat',
             title: `助手回复 (Step #${stepIdx})`,
             snippet: smartTruncate(respText, 220),
-            rawContent: respText,
+            rawContent: respText.slice(0, 12000),
             estTokens: estimateTokens(respText) + estimateTokens(obj.thinking || '') * 0.25,
             immutable: false,
           });
         }
       } else if (type === 'GENERIC' && content.trim()) {
-        const toolMeta = pendingTools.shift() || { name: 'tool_output', category: 'tools', label: `工具输出 (Step #${stepIdx})` };
+        const resCallId = String(obj.tool_call_id || obj.call_id || '');
+        let toolMeta = null;
+        if (resCallId) {
+          const idx = pendingTools.findIndex((t) => t.id === resCallId);
+          if (idx !== -1) toolMeta = pendingTools.splice(idx, 1)[0];
+        }
+        if (!toolMeta) {
+          toolMeta = pendingTools.shift() || { name: 'tool_output', category: 'tools', label: `工具输出 (Step #${stepIdx})` };
+        }
         allStepCategories[stepIdx] = toolMeta.category;
         if (/(exit code [1-9]|FAIL|Error:|Exception|Traceback|SyntaxError)/i.test(content)) {
           errorHits++;
@@ -666,7 +735,7 @@ export function analyzeTranscript(cid, { explicitTranscriptPath = '', totalToken
             toolName: toolMeta.name,
             title: smartTruncate(toolMeta.label, 78),
             snippet: smartTruncate(content.replace(/\s+/g, ' '), 220),
-            rawContent: content,
+            rawContent: content.slice(0, 12000),
             estTokens: tok,
             immutable: false,
           });

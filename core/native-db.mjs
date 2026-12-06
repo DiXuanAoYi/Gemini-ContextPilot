@@ -81,7 +81,10 @@ const pbString = (map, num) => Buffer.from(pbFirst(map, num, [])).toString('utf-
 function pbMillis(bytes) {
   if (!bytes) return null;
   const m = decodeProtobufFields(bytes);
-  return pbFirst(m, 1, 0) * 1000 + pbFirst(m, 2, 0) / 1e6;
+  const sec = pbFirst(m, 1, 0);
+  const nanos = pbFirst(m, 2, 0);
+  if (!sec && !nanos) return null;
+  return sec * 1000 + nanos / 1e6;
 }
 
 // Largest-remainder apportionment so category token sum matches provider total exactly
@@ -364,6 +367,7 @@ export function readNativeConversationDb(conversationId) {
             for (const st of stepTokens) {
               if (st.kind === 'SYSTEM_MESSAGE') buckets.system += st.tokens;
               else if (st.kind === 'USER_INPUT' || st.kind === 'PLANNER_RESPONSE') buckets.chat += st.tokens;
+              else if (/(?:READ_FILE|VIEW_FILE|FILE_CONTENT|CODE_ITEM)/.test(st.kind)) buckets.files += st.tokens;
               else buckets.tools += st.tokens;
             }
           } else {

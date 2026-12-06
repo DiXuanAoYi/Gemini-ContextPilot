@@ -1,6 +1,7 @@
 import { atomicWriteFile } from './atomic-fs.mjs';
 import { PHASE_PRESETS, formatTokenCap } from './config.mjs';
 import { listMemoryItems, searchArchives } from './archive.mjs';
+import { lookupModelSpec, normalizeModelBaseId } from './model-registry.mjs';
 import { getCheckpointPath } from './paths.mjs';
 
 export function detectTaskPhase(analysis) {
@@ -11,8 +12,8 @@ export function detectTaskPhase(analysis) {
   const errors = analysis?.errorHits || 0;
 
   const recentText = (analysis?.recentUsers || []).join(' ').toLowerCase();
-  if (/(review|audit|diff|pr |code review|评审|审查)/.test(recentText)) return 'review';
-  if (errors >= 2 || /(fix|bug|error|fail|crash|debug|报错|修复|排查)/.test(recentText)) return 'debugging';
+  if (/(\breview\b|\baudit\b|\bdiff\b|\bpr\b|code review|评审|审查)/.test(recentText)) return 'review';
+  if (errors >= 2 || /(\bfix\b|\bbug\b|\berror\b|\bfail\b|\bcrash\b|\bdebug\b|报错|修复|排查)/.test(recentText)) return 'debugging';
   if (writes >= 2) return 'coding';
   if (reads > writes * 2 && cmds <= 2) return 'research';
   return 'coding';
@@ -218,34 +219,11 @@ export function buildHandoffBrief(cid, title, analysis, activePhase, lang = 'zh'
   return lines.join('\n');
 }
 
-const MODEL_EFFORT_SPECS = {
-  'gemini-4-neon':     { efforts: ['medium', 'high', 'xhigh'], defaultEffort: 'high',     tier: 'pro' },
-  'gemini-4-carbon':   { efforts: ['medium', 'high'],          defaultEffort: 'high',     tier: 'pro' },
-  'gemini-4-argon':    { efforts: ['low', 'medium', 'high'],   defaultEffort: 'high',     tier: 'pro' },
-  'gemini-4-hydrogen': { efforts: ['medium', 'high', 'xhigh'], defaultEffort: 'high',     tier: 'flash' },
-  'claude-opus-5-5':   { efforts: ['medium', 'high'],          defaultEffort: 'medium',   tier: 'pro' },
-  'claude-sonnet-5-5': { efforts: ['medium', 'high'],          defaultEffort: 'medium',   tier: 'pro' },
-  'claude-opus-4-6':   { efforts: ['thinking'],                defaultEffort: 'thinking', tier: 'pro' },
-  'claude-sonnet-4-6': { efforts: ['thinking'],                defaultEffort: 'thinking', tier: 'pro' },
-  'gemini-3-1-pro':    { efforts: ['high'],                    defaultEffort: 'high',     tier: 'pro' },
-  'gemini-3-8-flash':  { efforts: ['medium'],                  defaultEffort: '',         tier: 'flash' },
-};
-
 const VALID_EFFORTS = new Set(['auto', 'low', 'medium', 'high', 'xhigh']);
 
 function normalizeEffort(rawEffort) {
   const e = String(rawEffort || 'auto').trim().toLowerCase();
   return VALID_EFFORTS.has(e) ? e : 'auto';
-}
-
-function normalizeModelBase(rawModel) {
-  const s = String(rawModel || '').trim().toLowerCase();
-  if (!s) return '';
-  return s
-    .replace(/\([^)]*\)/g, '')
-    .trim()
-    .replace(/[._\s]+/g, '-')
-    .replace(/-(?:tiered|xhigh|high|medium|low|preview|thinking)+$/g, '');
 }
 
 export function resolveHandoffModel(rawModel) {
@@ -270,8 +248,10 @@ export function resolveHandoffTargetModel(rawModel, thinkingEffort = 'auto', cur
   const source = (!raw || raw === 'same') ? String(currentModel || '').trim().toLowerCase() : raw;
   if (!source) return 'pro';
 
-  const base = normalizeModelBase(source);
-  const spec = MODEL_EFFORT_SPECS[base];
+  const base = normalizeModelBaseId(source);
+  const found = lookupModelSpec(source);
+  const spec = found?.spec || null;
+  const canonicalBase = found?.baseId || base;
 
   if (spec) {
     // If keeping current model with 'auto' effort and source already has a concrete model ID, preserve it
@@ -290,7 +270,7 @@ export function resolveHandoffTargetModel(rawModel, thinkingEffort = 'auto', cur
         chosen = spec.defaultEffort;
       }
     }
-    return chosen ? `${base}-${chosen}` : base;
+    return chosen ? `${canonicalBase}-${chosen}` : canonicalBase;
   }
 
   // Pass through any other dynamically discovered kebab-case model ID (supporting effort suffix)
@@ -298,17 +278,19 @@ export function resolveHandoffTargetModel(rawModel, thinkingEffort = 'auto', cur
     if ((!raw || raw === 'same') && effort === 'auto' && /^[a-z0-9-]+$/.test(source)) {
       return source;
     }
-    return effort !== 'auto' ? `${base}-${effort}` : source;
+    return effort !== 'auto' ? `${base}-${effort}` : base;
   }
 
   return resolveHandoffModel(source);
 }
 
+const VALID_CID_RE = /^[a-zA-Z0-9_-]{8,}$/;
+
 export function extractConversationId(res, depth = 0) {
   if (!res || depth > 4) return '';
   if (typeof res === 'string') {
     const s = res.trim();
-    return /^[a-zA-Z0-9_-]{8,}$/.test(s) ? s : '';
+    return VALID_CID_RE.test(s) ? s : '';
   }
   if (typeof res !== 'object') return '';
 
@@ -329,7 +311,7 @@ export function extractConversationId(res, depth = 0) {
     res.response?.startConversation?.cascadeId ||
     res.id;
 
-  if (typeof direct === 'string' && direct.trim()) return direct.trim();
+  if (typeof direct === 'string' && VALID_CID_RE.test(direct.trim())) return direct.trim();
 
   for (const [k, v] of Object.entries(res)) {
     if (!v || typeof v !== 'object') continue;

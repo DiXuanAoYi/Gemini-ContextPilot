@@ -5,10 +5,20 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>ContextPilot · Context Compression & Watermark Monitor</title>
   <script src="/preload.js"></script>
-  <link rel="stylesheet" href="/styles.css?v=25" />
+  <link rel="stylesheet" href="/styles.css?v=26" />
 </head>
 <body>
   <div class="shell">
+    <!-- GitHub Release Update Banner -->
+    <div id="updateBanner" class="update-banner hidden" role="status">
+      <div class="update-banner-text" id="updateBannerText"></div>
+      <div class="update-banner-actions">
+        <button class="chip-btn primary-chip" id="updateApplyBtn" type="button" data-i18n="updateApplyBtn">一键更新</button>
+        <a class="link-btn" id="updateReleaseLink" href="https://github.com/DiXuanAoYi/Gemini-ContextPilot/releases" target="_blank" rel="noopener" data-i18n="updateNotesBtn">日志</a>
+        <button class="icon-dismiss-btn" id="updateDismissBtn" type="button" data-i18n-title="updateDismissTip" title="忽略此版本">✕</button>
+      </div>
+    </div>
+
     <!-- Top Header -->
     <header class="panel top-bar">
       <div class="top-line">
@@ -27,11 +37,11 @@
     </header>
 
     <!-- 4-Tab Nav -->
-    <nav class="tab-bar">
-      <button class="tab-btn active" data-tab="meter" type="button"><span id="tNavMeter">仪表盘</span> <b id="navPct">0%</b></button>
-      <button class="tab-btn" data-tab="policy" type="button"><span id="tNavPolicy">动态策略</span></button>
-      <button class="tab-btn" data-tab="surgeon" type="button"><span id="tNavSurgeon">手术台</span> <b id="navBlocks">0</b></button>
-      <button class="tab-btn" data-tab="vault" type="button"><span id="tNavVault">归档记忆</span> <b id="navArch">0</b></button>
+    <nav class="tab-bar" role="tablist">
+      <button class="tab-btn active" data-tab="meter" type="button" role="tab" aria-selected="true"><span id="tNavMeter">仪表盘</span> <b id="navPct">0%</b></button>
+      <button class="tab-btn" data-tab="policy" type="button" role="tab" aria-selected="false"><span id="tNavPolicy">动态策略</span></button>
+      <button class="tab-btn" data-tab="surgeon" type="button" role="tab" aria-selected="false"><span id="tNavSurgeon">手术台</span> <b id="navBlocks">0</b></button>
+      <button class="tab-btn" data-tab="vault" type="button" role="tab" aria-selected="false"><span id="tNavVault">归档记忆</span> <b id="navArch">0</b></button>
     </nav>
 
     <!-- Config Isolation Scope Bar -->
@@ -155,8 +165,8 @@
         <div id="cacheGuardBanner" class="cache-guard-banner hidden">
           <div class="cache-guard-text" id="cacheGuardText"></div>
           <div class="cache-guard-actions">
-            <button class="chip-btn cache-guard-cta" id="cacheGuardHandoffBtn" type="button">⚡ 无损交接</button>
-            <button class="icon-dismiss-btn" id="cacheGuardDismissBtn" type="button" title="暂时忽略">✕</button>
+            <button class="chip-btn cache-guard-cta" id="cacheGuardHandoffBtn" type="button" data-i18n="cacheGuardCta">⚡ 无损交接</button>
+            <button class="icon-dismiss-btn" id="cacheGuardDismissBtn" type="button" data-i18n-title="dismissTip" title="暂时忽略">✕</button>
           </div>
         </div>
 
@@ -169,11 +179,11 @@
 
         <!-- Cross-Model Clean Handoff Selector (Model + Thinking Strength) -->
         <div class="handoff-model-row" id="handoffModelRow">
-          <span class="muted small handoff-row-lbl" id="handoffModelLbl" data-i18n="handoffModelLbl" title="换模型时直接通过无损交接开 0-Token 新会话，避免旧对话重算全量历史">跨模型交接</span>
+          <span class="muted small handoff-row-lbl" id="handoffModelLbl" data-i18n="handoffModelLbl" data-i18n-title="handoffModelTip" title="换模型时直接通过无损交接开 0-Token 新会话，避免旧对话重算全量历史">跨模型交接</span>
           <div class="handoff-pickers">
             <!-- Model Selector Dropdown -->
             <div class="cp-dropdown" id="handoffModelDropdown" data-value="same">
-              <button class="cp-dropdown-trigger" id="handoffModelTrigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-label="交接目标模型">
+              <button class="cp-dropdown-trigger" id="handoffModelTrigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-label="Target model">
                 <span class="cp-dropdown-val" id="handoffModelVal">保持当前模型</span>
                 <span class="cp-dropdown-caret" aria-hidden="true">▾</span>
               </button>
@@ -181,7 +191,7 @@
             </div>
             <!-- Thinking Strength Dropdown -->
             <div class="cp-dropdown cp-dropdown-effort" id="handoffEffortDropdown" data-value="auto">
-              <button class="cp-dropdown-trigger" id="handoffEffortTrigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-label="思考强度">
+              <button class="cp-dropdown-trigger" id="handoffEffortTrigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-label="Thinking strength">
                 <span class="cp-dropdown-val" id="handoffEffortVal">强度: 默认</span>
                 <span class="cp-dropdown-caret" aria-hidden="true">▾</span>
               </button>
@@ -355,6 +365,22 @@
           <button class="btn-main" id="btnRunL2" type="button" data-i18n="btnRunL2">立即执行 L2 归档</button>
         </div>
       </div>
+
+      <!-- Updates & Diagnostic Export -->
+      <div class="panel">
+        <div class="sec-head">
+          <span data-i18n="maintTitle">更新与诊断</span>
+          <span class="mono muted" id="pluginVerBadge">v1.8.0</span>
+        </div>
+        <label class="inline-chk">
+          <input type="checkbox" id="chkCheckUpdates" checked />
+          <span data-i18n="checkUpdatesLbl">自动检测 GitHub 新版本（每 24h 只读检查）</span>
+        </label>
+        <div class="action-row mt-8">
+          <button class="btn-ghost" id="btnCheckUpdateNow" type="button" data-i18n="btnCheckUpdateNow">检查更新</button>
+          <button class="btn-ghost" id="btnExportReport" type="button" data-i18n="btnExportReport">导出诊断报告</button>
+        </div>
+      </div>
     </section>
 
     <!-- TAB 3: CONTEXT SURGEON -->
@@ -371,12 +397,21 @@
         </div>
         <input class="search-input" id="surgeonSearch" type="text" data-i18n-ph="surgeonSearchPh" placeholder="过滤块标题、文件路径、内容…" />
         <div class="surgeon-sort-row">
-          <span class="muted small" data-i18n="sortLbl">排序</span>
+          <div class="filter-pills" id="surgeonCatPills">
+            <button class="cat-btn active" data-cat="all" type="button" data-i18n="catAll">全类</button>
+            <button class="cat-btn" data-cat="files" type="button" data-i18n="catFiles">文件</button>
+            <button class="cat-btn" data-cat="tools" type="button" data-i18n="catTools">工具</button>
+            <button class="cat-btn" data-cat="chat" type="button" data-i18n="catChat">对话</button>
+          </div>
           <div class="filter-pills">
             <button class="sp-btn active" data-sort="tokens" type="button" data-i18n="sortTokens">Token ↓</button>
             <button class="sp-btn" data-sort="score" type="button" data-i18n="sortScore">保留分 ↑</button>
             <button class="sp-btn" data-sort="recent" type="button" data-i18n="sortRecent">最新 ↓</button>
           </div>
+        </div>
+        <div class="surgeon-batch-row">
+          <button class="mini-btn" id="btnBatchMaskLow" type="button" data-i18n="btnBatchMaskLow">一键归档低分块</button>
+          <button class="mini-btn" id="btnBatchRestoreAll" type="button" data-i18n="btnBatchRestoreAll">批量恢复已压块</button>
         </div>
         <div class="block-list" id="surgeonList"></div>
       </div>
@@ -434,18 +469,23 @@
   </div>
 
   <!-- Archive Preview Modal -->
-  <div id="refModal" class="modal-backdrop hidden">
+  <div id="refModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
     <div class="modal-box">
       <div class="sec-head">
         <strong id="modalTitle" data-i18n="modalDefaultTitle">归档原文</strong>
-        <button class="chip-btn" id="modalClose" type="button" data-i18n="closeBtn">关闭</button>
+        <div style="display:flex;gap:4px;align-items:center;">
+          <button class="chip-btn hidden" id="modalLoadMore" type="button" data-i18n="modalLoadMore">+400行</button>
+          <button class="chip-btn" id="modalCopyBtn" type="button" data-i18n="modalCopyBtn">复制</button>
+          <button class="chip-btn" id="modalClose" type="button" data-i18n="closeBtn">关闭</button>
+        </div>
       </div>
+      <div class="muted small mono hidden" id="modalMeta" style="margin-bottom:4px;"></div>
       <pre class="modal-pre" id="modalBody"></pre>
     </div>
   </div>
 
   <!-- Global Scope Consequence Confirm Modal -->
-  <div id="scopeConfirmModal" class="modal-backdrop hidden">
+  <div id="scopeConfirmModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="scopeConfirmTitle">
     <div class="modal-box">
       <div class="sec-head">
         <strong id="scopeConfirmTitle">⚠️ 切换为全局生效模式？</strong>
@@ -464,7 +504,7 @@
     </div>
   </div>
 
-  <script src="/ui-helpers.js?v=25"></script>
-  <script src="/app.js?v=24"></script>
+  <script src="/ui-helpers.js?v=26"></script>
+  <script src="/app.js?v=26"></script>
 </body>
 </html>

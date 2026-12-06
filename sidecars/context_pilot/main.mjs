@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { platform } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -30,13 +30,18 @@ import {
   deleteMemoryItem,
   getSessionState,
   updateSessionState,
-  claimAutoHandoff,
   inheritSessionMemory,
   recordEvent,
   listEvents,
   recordCompactionHistory,
   listCompactionHistory,
 } from '../../core/archive.mjs';
+import {
+  applyUpdate,
+  checkForUpdates,
+  dismissUpdateVersion,
+  getInstalledVersion,
+} from '../../core/updater.mjs';
 import {
   queryConversationMeta,
   conversationExists,
@@ -184,23 +189,40 @@ async function performHandoffViaSidecar(app, cid, { title, projectId, analysis, 
 }
 
 const app = new SidecarApp();
+const abCreateInFlight = new Set();
+let updateInFlight = false;
+const staticCache = new Map();
 
-app.page('/', () => new Response(readFileSync(join(__dirname, 'index.html'), 'utf-8'), {
+function readStaticCached(relPath) {
+  const full = join(__dirname, relPath);
+  try {
+    const mtime = statSync(full).mtimeMs;
+    const hit = staticCache.get(full);
+    if (hit && hit.mtime === mtime) return hit.content;
+    const content = readFileSync(full, 'utf-8');
+    staticCache.set(full, { mtime, content });
+    return content;
+  } catch {
+    return readFileSync(full, 'utf-8');
+  }
+}
+
+app.page('/', () => new Response(readStaticCached('index.html'), {
   contentType: 'text/html; charset=utf-8',
   headers: { 'Cache-Control': 'no-store' },
 }));
 
-app.api('/styles.css', () => new Response(readFileSync(join(__dirname, 'styles.css'), 'utf-8'), {
+app.api('/styles.css', () => new Response(readStaticCached('styles.css'), {
   contentType: 'text/css; charset=utf-8',
   headers: { 'Cache-Control': 'no-store' },
 }), 'GET');
 
-app.api('/ui-helpers.js', () => new Response(readFileSync(join(__dirname, 'ui-helpers.js'), 'utf-8'), {
+app.api('/ui-helpers.js', () => new Response(readStaticCached('ui-helpers.js'), {
   contentType: 'application/javascript; charset=utf-8',
   headers: { 'Cache-Control': 'no-store' },
 }), 'GET');
 
-app.api('/app.js', () => new Response(readFileSync(join(__dirname, 'app.js'), 'utf-8'), {
+app.api('/app.js', () => new Response(readStaticCached('app.js'), {
   contentType: 'application/javascript; charset=utf-8',
   headers: { 'Cache-Control': 'no-store' },
 }), 'GET');
@@ -209,13 +231,14 @@ app.api('/api/state', async (data) => {
   try {
   let cid = String(data?.conversationId || '').trim();
   if (!cid) cid = queryLatestConversationId();
-  const cfg = loadConfig(cid);
+  const globalCfg = loadGlobalConfig();
+  const cfg = loadConfig(cid, globalCfg);
 
   if (!cid) {
-    const globalCfg = loadGlobalConfig();
     return {
       ok: true,
       empty: true,
+      version: getInstalledVersion(),
       config: cfg,
       globalMaxTokens: globalCfg.maxTokens,
       hasSessionOverride: false,
@@ -234,6 +257,33 @@ app.api('/api/state', async (data) => {
   const percent = Math.round((totalTokens / maxTokens) * 1000) / 10;
   const running = Boolean(meta?.not_fully_idle) || transcript.idleSec < 4;
   const stepCount = Number(meta?.step_count || usage?.stepIndex || 0);
+  const sessionState = getSessionState(cid);
+
+  // Lightweight revision signature so idle polling can skip heavy serialization when unchanged
+  const revision = [
+    cid,
+    totalTokens,
+    stepCount,
+    running ? 1 : 0,
+    maxTokens,
+    cfg.phase,
+    cfg.lang,
+    cfg.currency,
+    cfg.l1Pct,
+    cfg.l2Pct,
+    cfg.l3Pct,
+    cfg.l3Mode,
+    cfg.autoSilent ? 1 : 0,
+    cfg.l0Enabled ? 1 : 0,
+    cfg.readShield ? 1 : 0,
+    sessionState.updated_at || 0,
+    sessionState.total_saved_tokens || 0,
+    sessionState.handoff_done || 0,
+    Math.floor((transcript.idleSec || 0) / 30),
+  ].join(':');
+  if (data?.ifRevision && String(data.ifRevision) === revision) {
+    return { ok: true, unchanged: true, revision };
+  }
 
   let level = 'green';
   if (percent >= 92) level = 'red';
@@ -247,7 +297,6 @@ app.api('/api/state', async (data) => {
 
   const analysis = analyzeTranscript(cid, { totalTokensHint: totalTokens });
   const activePhase = cfg.autoDetectPhase ? detectTaskPhase(analysis) : cfg.phase;
-  let sessionState = getSessionState(cid);
 
   // Read-only: auto-handoff is executed by POST /api/auto-handoff (never as a side effect of polling)
   const handoffNewCid = sessionState.handoff_new_cid || '';
@@ -255,7 +304,6 @@ app.api('/api/state', async (data) => {
     cfg, totalTokens, percent, sessionState, running, stepCount,
     compactedPending: Boolean(usage?.compactedPending),
   }) && !handoffInFlight.has(cid);
-  const autoHandoffTriggeredNow = false;
 
   const reconciled = reconcileNativeBreakdown(analysis, usage);
   const scoredBlocks = reconciled.blocks.map((b) => ({
@@ -281,6 +329,7 @@ app.api('/api/state', async (data) => {
   const pricing = estimateSessionPricing(turnHistory, {
     modelFallback: usage?.model || '',
     currency: cfg.currency || 'CNY',
+    cnyRate: cfg.cnyRate,
   });
   const cacheAnomaly = detectCacheAnomaly(turnHistory);
   const cacheTtlRisk = detectCacheTtlRisk({
@@ -299,6 +348,8 @@ app.api('/api/state', async (data) => {
   return {
     ok: true,
     empty: false,
+    revision,
+    version: getInstalledVersion(),
     conversationId: cid,
     title,
     model: formatModelName(usage?.model),
@@ -330,25 +381,25 @@ app.api('/api/state', async (data) => {
     modelLimit,
     stepCount,
     maxTokens,
-    globalMaxTokens: loadGlobalConfig().maxTokens,
+    globalMaxTokens: globalCfg.maxTokens,
     presetMaxTokens: PRESET_MAX_TOKENS,
     warnPercent: cfg.l3Pct || cfg.warnPercent || 80,
     percent,
     level,
     activePhase,
     config: cfg,
-    hasSessionOverride: hasSessionOverride(cid),
-    hasSessionCapOverride: hasSessionCapOverride(cid),
-    sessionOverrideKeys: getSessionOverrideKeys(cid),
+    hasSessionOverride: hasSessionOverride(cid, globalCfg),
+    hasSessionCapOverride: hasSessionCapOverride(cid, globalCfg),
+    sessionOverrideKeys: getSessionOverrideKeys(cid, globalCfg),
     phasePresets: PHASE_PRESETS,
     categories: effectiveCategories,
     topHogs,
     totalSavedTokens: sessionState.total_saved_tokens || 0,
-    handoffDone: Boolean(sessionState.handoff_done || autoHandoffTriggeredNow),
+    archivedTokens: sessionState.archived_tokens || 0,
+    handoffDone: Boolean(sessionState.handoff_done),
     handoffNewCid: handoffNewCid || sessionState.handoff_new_cid || '',
     handoffTargetExists: Boolean((handoffNewCid || sessionState.handoff_new_cid) && conversationExists(handoffNewCid || sessionState.handoff_new_cid)),
     handoffAt: sessionState.handoff_at || 0,
-    autoHandoffTriggeredNow,
     autoHandoffPending,
     blocks: scoredBlocks,
     dryRun: {
@@ -391,12 +442,21 @@ app.api('/api/auto-handoff', async (data) => {
     const res = await runAutoHandoff({
       cid, eligibility, totalTokens, percent, inFlight: handoffInFlight,
       perform: () => performHandoffViaSidecar(app, cid, {
-        title, projectId: meta?.project_id || '', analysis, activePhase, lang: cfg.lang, maxTokens, isAuto: true, model: transcript.usage?.model || '',
+        title,
+        projectId: meta?.project_id || '',
+        analysis,
+        activePhase,
+        lang: cfg.lang,
+        maxTokens,
+        isAuto: true,
+        model: 'same',
+        thinkingEffort: 'auto',
+        currentModel: transcript.usage?.model || '',
       }),
     });
     return { ok: true, ...res };
   } catch (err) {
-    return { ok: false, error: err?.message || '自动交接失败' };
+    return { ok: false, error: err?.message || 'Auto-handoff failed' };
   }
 }, 'POST');
 
@@ -478,7 +538,7 @@ app.api('/api/config/reset-session', async (data) => {
 app.api('/api/block-action', async (data) => {
   try {
     const cid = String(data?.conversationId || '').trim() || queryLatestConversationId();
-    const blockId = String(data?.blockId || '').trim();
+    const blockId = String(data?.blockId || '').trim().slice(0, 128);
     const action = String(data?.action || '').trim();
     if (!cid || !blockId) return { ok: false, error: 'Missing conversationId or blockId' };
 
@@ -520,6 +580,52 @@ app.api('/api/block-action', async (data) => {
   }
 }, 'POST');
 
+app.api('/api/block-batch', async (data) => {
+  try {
+    const cid = String(data?.conversationId || '').trim() || queryLatestConversationId();
+    const action = String(data?.action || '').trim();
+    const blockIds = Array.isArray(data?.blockIds)
+      ? data.blockIds.map((x) => String(x || '').trim().slice(0, 128)).filter(Boolean).slice(0, 80)
+      : [];
+    if (!cid || !blockIds.length) return { ok: false, error: 'Missing conversationId or blockIds' };
+    if (action !== 'mask' && action !== 'restore') return { ok: false, error: `Unsupported batch action: ${action}` };
+
+    const { usage } = readTranscriptUsage(cid);
+    const analysis = analyzeTranscript(cid, { totalTokensHint: usage?.totalTokens || 0 });
+    const byId = new Map(analysis.blocks.map((b) => [b.id, b]));
+    let affected = 0;
+
+    for (const blockId of blockIds) {
+      const blk = byId.get(blockId);
+      if (blk?.immutable) continue;
+      if (action === 'mask') {
+        let ref = blk?.ref || '';
+        if (blk && !ref) {
+          const res = saveArchive({
+            conversationId: cid,
+            tier: 'L1',
+            category: blk.category,
+            title: blk.title,
+            summary: blk.snippet,
+            rawContent: blk.rawContent || blk.snippet,
+            keptText: `[Masked] ${blk.title}`,
+          });
+          ref = res.ref;
+        }
+        setBlockOverride(cid, blockId, { masked: true, pinned: false, ref });
+        affected++;
+      } else if (action === 'restore') {
+        setBlockOverride(cid, blockId, { masked: false });
+        affected++;
+      }
+    }
+    recordEvent(cid, 'SURGEON', `批量${action === 'mask' ? '归档遮蔽' : '无损恢复'} ${affected} 个上下文块`);
+    return { ok: true, affected };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Batch block action failed' };
+  }
+}, 'POST');
+
 app.api('/api/compact', async (data) => {
   try {
     const cid = String(data?.conversationId || '').trim() || queryLatestConversationId();
@@ -532,11 +638,12 @@ app.api('/api/compact', async (data) => {
     const total = usage?.totalTokens || 0;
     const pct = (total / (cfg.maxTokens || 200000)) * 100;
     const analysis = analyzeTranscript(cid, { totalTokensHint: total });
+    const reconciled = reconcileNativeBreakdown(analysis, usage);
     const activePhase = cfg.autoDetectPhase ? detectTaskPhase(analysis) : cfg.phase;
     const meta = queryConversationMeta(cid);
     const title = (meta?.title || '').trim() || `Session #${cid.slice(0, 8)}`;
 
-    const plan = buildDryRunPlan(analysis.blocks, cfg, pct, activePhase);
+    const plan = buildDryRunPlan(reconciled.blocks, cfg, pct, activePhase);
     const targets = plan.items.filter((x) =>
       tier === 'L1' ? x.action === 'MASK' : (x.action === 'MASK' || x.action === 'FOLD')
     );
@@ -655,9 +762,12 @@ app.api('/api/archive/search', async (data) => {
 app.api('/api/archive/ref', async (data) => {
   try {
     const cid = String(data?.conversationId || '').trim() || queryLatestConversationId();
+    const startLine = Math.max(1, Math.floor(Number(data?.startLine) || 1));
+    const reqEnd = Math.floor(Number(data?.endLine) || (startLine + 399));
+    const endLine = Math.min(Math.max(startLine, reqEnd), startLine + 399);
     const rec = getArchiveByRef(String(data?.ref || ''), {
-      startLine: 1,
-      endLine: 400,
+      startLine,
+      endLine,
       conversationId: cid,
     });
     if (!rec) return { ok: false, error: 'Archive entry not found' };
@@ -724,6 +834,11 @@ app.api('/api/usage-summary', async (data) => {
 }, 'GET');
 
 app.api('/api/ab-create', async (data) => {
+  const lockKey = String(data?.conversationId || 'global').trim() || 'global';
+  if (abCreateInFlight.has(lockKey)) {
+    return { ok: false, error: 'A/B benchmark creation is already in progress' };
+  }
+  abCreateInFlight.add(lockKey);
   try {
     const cid = String(data?.conversationId || '').trim() || queryLatestConversationId();
     const mode = data?.mode === 'handoff' ? 'handoff' : 'clean';
@@ -731,7 +846,8 @@ app.api('/api/ab-create', async (data) => {
     const cfg = loadConfig(cid);
     const lang = cfg.lang === 'en' ? 'en' : 'zh';
     const { usage } = cid ? readTranscriptUsage(cid) : { usage: null };
-    const handoffModel = resolveHandoffModel(usage?.model || '');
+    const handoffModel = resolveHandoffTargetModel('same', 'auto', usage?.model || '');
+    const fallbackTier = resolveHandoffTierFallback(usage?.model || '');
 
     let pid = undefined;
     if (cid) {
@@ -769,13 +885,33 @@ app.api('/api/ab-create', async (data) => {
           : '[ContextPilot A/B 实验组 · 护盾全开] 这是一个用于对照实验的干净会话（ContextPilot L0–L3 护盾全开）。请回复「实验组已就绪」并等待测试任务。');
     }
 
-    const baseRes = await app.startConversation(basePrompt, { model: handoffModel, projectId: pid });
+    const startWithFallback = async (prompt) => {
+      try {
+        return await app.startConversation(prompt, { model: handoffModel, projectId: pid });
+      } catch (err) {
+        if (handoffModel !== fallbackTier) {
+          return await app.startConversation(prompt, { model: fallbackTier, projectId: pid });
+        }
+        throw err;
+      }
+    };
+
+    const baseRes = await startWithFallback(basePrompt);
     const baselineCid = extractConversationId(baseRes);
-    const shieldRes = await app.startConversation(shieldPrompt, { model: handoffModel, projectId: pid });
-    const shieldedCid = extractConversationId(shieldRes);
+    let shieldedCid = '';
+    if (baselineCid) {
+      const shieldRes = await startWithFallback(shieldPrompt);
+      shieldedCid = extractConversationId(shieldRes);
+    }
 
     if (!baselineCid || !shieldedCid) {
-      return { ok: false, error: lang === 'en' ? 'Failed to create both A/B conversations' : '创建 A/B 双对照会话失败' };
+      return {
+        ok: false,
+        partialBaselineCid: baselineCid || '',
+        error: lang === 'en'
+          ? `Failed to create both A/B conversations${baselineCid ? ` (baseline ${baselineCid.slice(0, 8)} was created)` : ''}`
+          : `创建 A/B 双对照会话失败${baselineCid ? `（对照组 ${baselineCid.slice(0, 8)} 已创建）` : ''}`,
+      };
     }
 
     saveConfig({
@@ -812,7 +948,100 @@ app.api('/api/ab-create', async (data) => {
     return { ok: true, baselineCid, shieldedCid, mode };
   } catch (err) {
     return { ok: false, error: err?.message || 'Failed to create A/B benchmark pair' };
+  } finally {
+    abCreateInFlight.delete(lockKey);
   }
 }, 'POST');
+
+app.api('/api/update-check', async (data) => {
+  try {
+    const globalCfg = loadGlobalConfig();
+    const force = String(data?.force || '') === '1';
+    return await checkForUpdates({ force, enabled: force || globalCfg.checkUpdates !== false });
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Update check failed' };
+  }
+}, 'GET');
+
+app.api('/api/update-dismiss', async (data) => {
+  try {
+    const version = String(data?.version || '').trim().slice(0, 32);
+    if (!version) return { ok: false, error: 'Missing version' };
+    return dismissUpdateVersion(version);
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Failed to dismiss update' };
+  }
+}, 'POST');
+
+app.api('/api/update-apply', async (data) => {
+  if (updateInFlight) {
+    return { ok: false, error: 'Update is already in progress' };
+  }
+  updateInFlight = true;
+  try {
+    return await applyUpdate({
+      assetUrl: String(data?.assetUrl || '').trim(),
+      sha256Url: String(data?.sha256Url || '').trim(),
+      latestVersion: String(data?.latestVersion || '').trim(),
+    });
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Failed to apply update' };
+  } finally {
+    updateInFlight = false;
+  }
+}, 'POST');
+
+app.api('/api/export-report', async (data) => {
+  try {
+    const cid = String(data?.conversationId || '').trim() || queryLatestConversationId();
+    if (!cid) return { ok: false, error: 'No active conversation' };
+    const cfg = loadConfig(cid);
+    const meta = queryConversationMeta(cid);
+    const transcript = readTranscriptUsage(cid);
+    const usage = transcript.usage;
+    const total = usage?.totalTokens || 0;
+    const maxTokens = cfg.maxTokens || 200000;
+    const pct = Math.round((total / maxTokens) * 1000) / 10;
+    const analysis = analyzeTranscript(cid, { totalTokensHint: total });
+    const reconciled = reconcileNativeBreakdown(analysis, usage);
+    const turnHistory = Array.isArray(usage?.turnHistory) ? usage.turnHistory : [];
+    const pricing = estimateSessionPricing(turnHistory, {
+      modelFallback: usage?.model || '',
+      currency: cfg.currency || 'CNY',
+      cnyRate: cfg.cnyRate,
+    });
+    const cacheAnomaly = detectCacheAnomaly(turnHistory);
+    const state = getSessionState(cid);
+    const title = (meta?.title || '').trim() || `Session #${cid.slice(0, 8)}`;
+
+    const md = [
+      `# ContextPilot Diagnostic Report (v${getInstalledVersion()})`,
+      '',
+      `- **Generated**: ${new Date().toISOString()}`,
+      `- **Session**: \`${cid.slice(0, 12)}…\` (${title})`,
+      `- **Model**: ${formatModelName(usage?.model) || 'Unknown'}`,
+      `- **Context Watermark**: ${total.toLocaleString()} / ${maxTokens.toLocaleString()} (${pct}%)`,
+      `- **KV-Cache Hit Rate**: ${usage?.cacheRatio ?? 0}% | **Compactions**: ${usage?.compactionCount ?? 0}`,
+      `- **Estimated Cost**: ${pricing.totalCostText} (Cache Saved: ${pricing.cacheSavingsText}, >200K Turns: ${pricing.over200kTurns})`,
+      `- **L0/ReadShield Saved**: ${(state.total_saved_tokens || 0).toLocaleString()} tok | **L1/L2 Archived**: ${(state.archived_tokens || 0).toLocaleString()} tok`,
+      `- **Cache Anomaly**: ${cacheAnomaly?.detected ? cacheAnomaly.reason : 'None'}`,
+      '',
+      '## Category Breakdown',
+      ...Object.entries(reconciled.categories || {}).map(([k, v]) => `- **${k}**: ${Number(v || 0).toLocaleString()} tok`),
+      '',
+      '## Top 5 Token Hogs',
+      ...(reconciled.topHogs?.length
+        ? reconciled.topHogs.map((h, i) => `${i + 1}. [${h.category}] ${h.title} — ${Number(h.tokens || 0).toLocaleString()} tok`)
+        : ['- (none)']),
+      '',
+      '## Recent Shield Events',
+      ...listEvents(cid, 12).map((e) => `- [${e.tier}] ${e.message}`),
+    ].join('\n');
+
+    return { ok: true, filename: `context-pilot-report-${cid.slice(0, 8)}.md`, markdown: md };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Failed to export diagnostic report' };
+  }
+}, 'GET');
 
 app.run();

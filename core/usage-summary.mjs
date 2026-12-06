@@ -2,12 +2,12 @@
 // Scans recent native conversations/*.db files (read-only, cached for 45s) + pricing, cache savings & Scheme A/B/C breakdowns.
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { CONVERSATIONS_DIR } from './paths.mjs';
+import { getConversationsDir } from './paths.mjs';
 import { readNativeConversationDb } from './native-db.mjs';
 import { estimateSessionPricing, formatMoney } from './pricing.mjs';
 import { getDb } from './archive.mjs';
-import { loadConfig } from './config.mjs';
-import { queryConversationMeta } from './telemetry.mjs';
+import { loadConfig, loadGlobalConfig } from './config.mjs';
+import { queryConversationMetaBatch } from './telemetry.mjs';
 
 let cachedSummary = null;
 let cachedAt = 0;
@@ -159,19 +159,22 @@ function aggregateAbGroup(list, currency) {
 }
 
 export function getLocalUsageSummary({ currency = 'CNY', maxFiles = 80, cacheTtlMs = 45000, warnThreshold = 160000 } = {}) {
-  const dir = process.env.CONTEXT_PILOT_CONVERSATIONS_DIR || CONVERSATIONS_DIR;
+  const dir = getConversationsDir();
   const safeWarn = Math.max(10000, Number(warnThreshold) || 160000);
-  const key = `${dir}:${currency}:${safeWarn}`;
+  const safeMaxFiles = Math.max(1, Number(maxFiles) || 80);
   const now = Date.now();
+  const todayDateKey = localDateKey(now);
+  const key = `${dir}:${currency}:${safeWarn}:${safeMaxFiles}:${todayDateKey}`;
   if (cachedSummary && cachedKey === key && now - cachedAt < cacheTtlMs) {
     return cachedSummary;
   }
 
-  const todayStart = new Date();
-  todayStart.setHours(0, 0, 0, 0);
-  const todayMs = todayStart.getTime();
-  const dayMs = 24 * 60 * 60 * 1000;
-  const start7dMs = todayMs - 6 * dayMs;
+  const nowDate = new Date(now);
+  const baseY = nowDate.getFullYear();
+  const baseM = nowDate.getMonth();
+  const baseD = nowDate.getDate();
+  const todayMs = new Date(baseY, baseM, baseD).getTime();
+  const start7dMs = new Date(baseY, baseM, baseD - 6).getTime();
 
   // Pull per-session saved tokens from archive.db in a single fast query
   const savedByCid = new Map();
@@ -185,14 +188,14 @@ export function getLocalUsageSummary({ currency = 'CNY', maxFiles = 80, cacheTtl
     }
   } catch {}
 
-  // Build 7 consecutive local calendar day buckets (oldest -> today)
+  // Build 7 consecutive local calendar day buckets (DST-safe)
   const days = [];
   const dayMap = new Map();
   const daySessions = new Map();
   const dayTurnsList = new Map();
   const daySessionStats = new Map(); // dateKey -> Map<cid, { cid, title, turns, turnsList }>
   for (let i = 6; i >= 0; i--) {
-    const dMs = todayMs - i * dayMs;
+    const dMs = new Date(baseY, baseM, baseD - i).getTime();
     const dateKey = localDateKey(dMs);
     const label = dateKey.slice(5); // MM-DD
     const bucket = { date: dateKey, label, ...emptyBucket(currency) };
@@ -216,24 +219,31 @@ export function getLocalUsageSummary({ currency = 'CNY', maxFiles = 80, cacheTtl
         if (!name.endsWith('.db')) continue;
         const full = join(dir, name);
         try {
-          const st = statSync(full);
-          if (st.mtimeMs >= start7dMs) {
-            entries.push({ cid: name.slice(0, -3), mtimeMs: st.mtimeMs });
+          let mtimeMs = statSync(full).mtimeMs;
+          const wal = `${full}-wal`;
+          if (existsSync(wal)) {
+            try { mtimeMs = Math.max(mtimeMs, statSync(wal).mtimeMs); } catch {}
+          }
+          if (mtimeMs >= start7dMs) {
+            entries.push({ cid: name.slice(0, -3), mtimeMs });
           }
         } catch {}
       }
     } catch {}
 
     entries.sort((a, b) => b.mtimeMs - a.mtimeMs);
-    entries = entries.slice(0, maxFiles);
+    entries = entries.slice(0, safeMaxFiles);
+
+    const globalCfg = loadGlobalConfig();
+    const metaMap = queryConversationMetaBatch(entries.map((e) => e.cid));
 
     for (const entry of entries) {
       const native = readNativeConversationDb(entry.cid);
       if (!native || !Array.isArray(native.turnHistory) || !native.turnHistory.length) continue;
 
-      const meta = queryConversationMeta(entry.cid);
+      const meta = metaMap.get(entry.cid);
       const title = String(meta?.title || '').trim() || entry.cid.slice(0, 8);
-      const sessCfg = loadConfig(entry.cid);
+      const sessCfg = loadConfig(entry.cid, globalCfg);
       const benchmarkRole = sessCfg.benchmarkRole || 'off';
       const shieldSaved = savedByCid.get(entry.cid) || 0;
 
@@ -330,7 +340,7 @@ export function getLocalUsageSummary({ currency = 'CNY', maxFiles = 80, cacheTtl
         week.totalCostUsd += pr.totalCostUsd;
         week.cacheSavingsUsd += pr.cacheSavingsUsd;
 
-        if (abSessions.length < 30) {
+        if (abSessions.length < 30 || benchmarkRole === 'baseline' || benchmarkRole === 'shielded') {
           const sTurns = weekTurns.length;
           const denom = sessInp + sessCache;
           const costPerTurnUsd = sTurns > 0 ? Math.round((pr.totalCostUsd / sTurns) * 10000) / 10000 : 0;
@@ -357,7 +367,7 @@ export function getLocalUsageSummary({ currency = 'CNY', maxFiles = 80, cacheTtl
             costPerTurnUsd,
             costPerTurnText: formatMoney(costPerTurnUsd, currency),
             shieldSavedTokens: shieldSaved,
-            categories: normalizeSchemeC(native.nativeCategories, native.totalTokens || Math.round(sessCtxSum / Math.max(1, sTurns))),
+            categories: normalizeSchemeC(native.nativeCategories, native.effectiveTotalTokens || Math.round(sessCtxSum / Math.max(1, sTurns))),
           });
         }
       }

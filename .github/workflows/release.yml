@@ -9,7 +9,36 @@ permissions:
   contents: write
 
 jobs:
+  verify:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify tag matches package.json & plugin.json
+        shell: bash
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          node -e "
+            const fs = require('node:fs');
+            const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+            const plugin = JSON.parse(fs.readFileSync('plugin.json', 'utf8'));
+            const tag = process.env.TAG_VER;
+            if (pkg.version !== tag || plugin.version !== tag) {
+              throw new Error('Tag ' + tag + ' does not match package.json (' + pkg.version + ') or plugin.json (' + plugin.version + ')');
+            }
+          "
+        env:
+          TAG_VER: ${{ github.ref_name }}
+      - name: Run test suite
+        run: npm test
+
   release:
+    needs: verify
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -22,15 +51,40 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Run unit tests
-        run: npm test
+      - name: Build release archive & SHA256SUMS
+        run: |
+          VER="${GITHUB_REF_NAME}"
+          mkdir -p dist/context-pilot
+          node scripts/install.mjs --target ./dist/context-pilot
+          tar -czf "dist/context-pilot-${VER}.tar.gz" -C dist context-pilot
+          (cd dist && sha256sum "context-pilot-${VER}.tar.gz" > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
 
-      - name: Create GitHub Release
+      - name: Extract changelog notes
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          node -e "
+            const fs = require('node:fs');
+            const md = fs.readFileSync('CHANGELOG.md', 'utf8');
+            const ver = process.env.TAG_VER.replace(/[.*+?^$()|[\]\\]/g, '\\$&');
+            const re = new RegExp('## ' + ver + '\\r?\\n([\\s\\S]*?)(?=\\r?\\n## |$)');
+            const m = md.match(re);
+            fs.writeFileSync('dist/RELEASE_NOTES.md', m ? m[1].trim() : 'Release ' + process.env.GITHUB_REF_NAME);
+          "
+        env:
+          TAG_VER: ${{ github.ref_name }}
+
+      - name: Create GitHub Release with Assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-            echo "Release ${GITHUB_REF_NAME} already exists, skipping."
+          VER="${GITHUB_REF_NAME}"
+          if gh release view "${VER}" >/dev/null 2>&1; then
+            gh release upload "${VER}" "dist/context-pilot-${VER}.tar.gz" "dist/SHA256SUMS.txt" --clobber
           else
-            gh release create "${GITHUB_REF_NAME}" --generate-notes --title "ContextPilot ${GITHUB_REF_NAME}"
+            gh release create "${VER}" \
+              "dist/context-pilot-${VER}.tar.gz" \
+              "dist/SHA256SUMS.txt" \
+              --title "ContextPilot ${VER}" \
+              --notes-file dist/RELEASE_NOTES.md
           fi

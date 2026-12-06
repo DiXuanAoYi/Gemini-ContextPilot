@@ -115,9 +115,11 @@ export const DEFAULT_CONFIG = {
   l3Mode: 'in-session',    // 'in-session' (guided /compact, default) | 'handoff' (fresh 0-token chat)
   autoSwitchOnHandoff: true,
   benchmarkRole: 'off',    // 'off' | 'baseline' (pure-observation bypass) | 'shielded' (A/B experimental)
+  checkUpdates: true,      // Auto-check GitHub Releases (24h cached, read-only)
+  cnyRate: 7.1,            // Custom USD->CNY display rate
 };
 
-const GLOBAL_ONLY_KEYS = new Set(['lang', 'currency', 'scopeToSession', 'useInitialSessionCap']);
+const GLOBAL_ONLY_KEYS = new Set(['lang', 'currency', 'scopeToSession', 'useInitialSessionCap', 'checkUpdates', 'cnyRate']);
 const ALLOWED_CONFIG_KEYS = new Set(Object.keys(DEFAULT_CONFIG));
 
 function clamp(v, min, max, fallback) {
@@ -156,12 +158,23 @@ function normalizeConfig(raw) {
   merged.currency = merged.currency === 'USD' ? 'USD' : 'CNY';
   merged.scopeToSession = merged.scopeToSession !== false;
   merged.useInitialSessionCap = merged.useInitialSessionCap !== false;
+  merged.autoSilent = merged.autoSilent !== false;
+  merged.autoDetectPhase = merged.autoDetectPhase !== false;
+  merged.l0Enabled = merged.l0Enabled !== false;
   merged.l0MinBytes = clamp(merged.l0MinBytes, 500, 65536, DEFAULT_CONFIG.l0MinBytes);
   merged.readShield = merged.readShield !== false;
   merged.readShieldMaxLines = Math.round(clamp(merged.readShieldMaxLines, 50, 5000, DEFAULT_CONFIG.readShieldMaxLines));
+  merged.l0DedupReads = merged.l0DedupReads !== false;
+  merged.l1Enabled = merged.l1Enabled !== false;
   merged.l1Pct = clamp(merged.l1Pct, 25, 75, DEFAULT_CONFIG.l1Pct);
+  merged.l2Enabled = merged.l2Enabled !== false;
   merged.l2Pct = clamp(merged.l2Pct, Math.min(85, merged.l1Pct + 5), 90, DEFAULT_CONFIG.l2Pct);
+  merged.l3Enabled = merged.l3Enabled !== false;
   merged.l3Pct = clamp(merged.l3Pct, Math.min(95, merged.l2Pct + 4), 96, DEFAULT_CONFIG.l3Pct);
+  merged.cacheAlign = merged.cacheAlign !== false;
+  merged.autoSwitchOnHandoff = merged.autoSwitchOnHandoff !== false;
+  merged.checkUpdates = merged.checkUpdates !== false;
+  merged.cnyRate = clamp(merged.cnyRate, 1, 50, DEFAULT_CONFIG.cnyRate);
   merged.warnPercent = clamp(merged.warnPercent, 30, 95, DEFAULT_CONFIG.warnPercent);
   merged.hysteresisStepPct = clamp(merged.hysteresisStepPct, 2, 30, DEFAULT_CONFIG.hysteresisStepPct);
   merged.keepRecentTurns = clamp(merged.keepRecentTurns, 1, 10, DEFAULT_CONFIG.keepRecentTurns);
@@ -182,10 +195,14 @@ export function loadGlobalConfig() {
   return normalizeConfig(readJsonSafe(getConfigPath()));
 }
 
+function pickSessionVisible(raw) {
+  const out = pickAllowedKeys(raw);
+  for (const k of GLOBAL_ONLY_KEYS) delete out[k];
+  return out;
+}
+
 export function loadSessionOverride(conversationId = '') {
-  const raw = pickAllowedKeys(readSessionOverrideRaw(conversationId));
-  for (const k of GLOBAL_ONLY_KEYS) delete raw[k];
-  return raw;
+  return pickSessionVisible(readSessionOverrideRaw(conversationId));
 }
 
 function shouldUseInitialSessionCap(globalCfg, sessionRaw) {
@@ -198,11 +215,11 @@ function shouldUseInitialSessionCap(globalCfg, sessionRaw) {
   );
 }
 
-export function getSessionOverrideKeys(conversationId = '') {
+export function getSessionOverrideKeys(conversationId = '', globalCfgOpt = null) {
   if (!conversationId) return [];
-  const globalCfg = loadGlobalConfig();
+  const globalCfg = globalCfgOpt || loadGlobalConfig();
   const raw = readSessionOverrideRaw(conversationId);
-  const visible = loadSessionOverride(conversationId);
+  const visible = pickSessionVisible(raw);
   const keys = new Set(Object.keys(visible));
   if (shouldUseInitialSessionCap(globalCfg, raw)) {
     keys.add('maxTokens');
@@ -210,22 +227,22 @@ export function getSessionOverrideKeys(conversationId = '') {
   return [...keys];
 }
 
-export function hasSessionOverride(conversationId = '') {
-  return getSessionOverrideKeys(conversationId).length > 0;
+export function hasSessionOverride(conversationId = '', globalCfgOpt = null) {
+  return getSessionOverrideKeys(conversationId, globalCfgOpt).length > 0;
 }
 
-export function hasSessionCapOverride(conversationId = '') {
+export function hasSessionCapOverride(conversationId = '', globalCfgOpt = null) {
   if (!conversationId) return false;
-  const globalCfg = loadGlobalConfig();
-  const effCfg = loadConfig(conversationId);
+  const globalCfg = globalCfgOpt || loadGlobalConfig();
+  const effCfg = loadConfig(conversationId, globalCfg);
   return effCfg.maxTokens !== globalCfg.maxTokens;
 }
 
-export function loadConfig(conversationId = '') {
-  const globalCfg = loadGlobalConfig();
+export function loadConfig(conversationId = '', globalCfgOpt = null) {
+  const globalCfg = globalCfgOpt || loadGlobalConfig();
   if (!conversationId) return globalCfg;
   const raw = readSessionOverrideRaw(conversationId);
-  const sessionVisible = loadSessionOverride(conversationId);
+  const sessionVisible = pickSessionVisible(raw);
   const merged = { ...globalCfg, ...sessionVisible };
   if (shouldUseInitialSessionCap(globalCfg, raw)) {
     merged.maxTokens = DEFAULT_INITIAL_SESSION_MAX_TOKENS;
@@ -247,7 +264,9 @@ function applyPatchFields(target, patch, fallbackMaxTokens) {
     next.l1Pct = preset.l1Pct;
     next.l2Pct = preset.l2Pct;
     next.l3Pct = preset.l3Pct;
-    next.keepRecentTurns = preset.keepRecentTurns;
+    if (patch.keepRecentTurns === undefined) {
+      next.keepRecentTurns = preset.keepRecentTurns;
+    }
   }
   return next;
 }

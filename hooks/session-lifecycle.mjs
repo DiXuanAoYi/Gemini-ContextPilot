@@ -1,8 +1,13 @@
 #!/usr/bin/env node
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { getSessionState, recordEvent, pruneArchives, closeDb } from '../core/archive.mjs';
 import { loadConfig } from '../core/config.mjs';
+import { getDataDir } from '../core/paths.mjs';
 import { readTranscriptUsage, analyzeTranscript, queryConversationMeta } from '../core/telemetry.mjs';
 import { detectTaskPhase, writeCheckpointMarkdown } from '../core/policy-engine.mjs';
+
+const PRUNE_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 async function readStdin() {
   const chunks = [];
@@ -10,7 +15,25 @@ async function readStdin() {
   return Buffer.concat(chunks).toString('utf-8').trim();
 }
 
+function maybePruneArchives() {
+  try {
+    const dir = getDataDir();
+    mkdirSync(dir, { recursive: true });
+    const stampPath = join(dir, '.last-prune');
+    const now = Date.now();
+    if (existsSync(stampPath)) {
+      const last = Number(readFileSync(stampPath, 'utf-8').trim()) || 0;
+      if (now - last < PRUNE_INTERVAL_MS) return;
+    }
+    writeFileSync(stampPath, String(now));
+    pruneArchives();
+  } catch {
+    // Retention is best-effort
+  }
+}
+
 async function main() {
+  let eventName = '';
   try {
     const raw = await readStdin();
     if (!raw) {
@@ -18,7 +41,7 @@ async function main() {
       return;
     }
     const payload = JSON.parse(raw);
-    const eventName = String(payload.hookEventName || '');
+    eventName = String(payload.hookEventName || '');
     const cid = String(payload.conversationId || '');
     const transcriptPath = String(payload.transcriptPath || '');
 
@@ -29,7 +52,7 @@ async function main() {
         return;
       }
       getSessionState(cid);
-      try { pruneArchives(); } catch { /* retention is best-effort */ }
+      maybePruneArchives();
       recordEvent(cid, 'INIT', 'ContextPilot 动态上下文引擎已就绪（L0 护盾 + L1/L2/L3 全自动静默保护开启）');
       process.stdout.write('{}\n');
       return;
@@ -55,7 +78,7 @@ async function main() {
 
     process.stdout.write('{}\n');
   } catch {
-    process.stdout.write('{}\n');
+    process.stdout.write(eventName === 'Stop' ? '{"decision":"stop"}\n' : '{}\n');
   } finally {
     closeDb();
   }

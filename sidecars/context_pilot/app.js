@@ -199,10 +199,24 @@ const I18N_DOM = {
     branchTip: '指定分支聚焦目标开新会话',
     branchGoalPh: '输入新会话聚焦目标（如：只聚焦修登录超时），再点无损交接…',
     handoffModelLbl: '跨模型交接',
-    modelSame: '保持当前模型',
-    modelPro: '切换至 Pro',
-    modelFlash: '切换至 Flash',
-    modelFlashLite: '切换至 Flash-Lite',
+    handoffModelTip: '换模型时直接通过无损交接开 0-Token 新会话，避免旧对话重算全量历史',
+    cacheGuardCta: '⚡ 无损交接',
+    dismissTip: '暂时忽略',
+    updateApplyBtn: '一键更新',
+    updateNotesBtn: '日志',
+    updateDismissTip: '忽略此版本',
+    maintTitle: '更新与诊断',
+    checkUpdatesLbl: '自动检测 GitHub 新版本（每 24h 只读检查）',
+    btnCheckUpdateNow: '检查更新',
+    btnExportReport: '导出诊断报告',
+    catAll: '全类',
+    catFiles: '文件',
+    catTools: '工具',
+    catChat: '对话',
+    btnBatchMaskLow: '一键归档低分块',
+    btnBatchRestoreAll: '批量恢复已压块',
+    modalLoadMore: '+400行',
+    modalCopyBtn: '复制',
     clearHighlight: '取消高亮',
     usageSummaryTitle: '📊 本地多会话用量总览（近 7 天）',
     usageSummaryHint: '正在加载本机近 7 天会话用量…',
@@ -278,10 +292,24 @@ const I18N_DOM = {
     branchTip: 'Start a fresh branched chat with a focus goal',
     branchGoalPh: 'Enter focus goal for the new branch chat, then click Handoff…',
     handoffModelLbl: 'Target Model',
-    modelSame: 'Keep current model',
-    modelPro: 'Switch to Pro',
-    modelFlash: 'Switch to Flash',
-    modelFlashLite: 'Switch to Flash-Lite',
+    handoffModelTip: 'Switch models via a fresh 0-token handoff to avoid recomputing full history',
+    cacheGuardCta: '⚡ Handoff',
+    dismissTip: 'Dismiss',
+    updateApplyBtn: 'Update',
+    updateNotesBtn: 'Notes',
+    updateDismissTip: 'Skip this version',
+    maintTitle: 'Updates & Diagnostics',
+    checkUpdatesLbl: 'Auto-check GitHub Releases (read-only every 24h)',
+    btnCheckUpdateNow: 'Check Updates',
+    btnExportReport: 'Export Report',
+    catAll: 'All',
+    catFiles: 'Files',
+    catTools: 'Tools',
+    catChat: 'Chat',
+    btnBatchMaskLow: 'Archive Low-Score',
+    btnBatchRestoreAll: 'Restore Archived',
+    modalLoadMore: '+400 lines',
+    modalCopyBtn: 'Copy',
     clearHighlight: 'Clear',
     usageSummaryTitle: '📊 Local Multi-Session Usage (7D)',
     usageSummaryHint: 'Loading local 7-day session usage…',
@@ -578,13 +606,13 @@ function renderHandoffPickers() {
   }
   for (const [fam, items] of grouped.entries()) {
     const famLbl = FAMILY_LABELS[fam] || { zh: fam, en: fam };
-    modelHtml.push(`<div class="cp-dropdown-group">${isEn ? famLbl.en : famLbl.zh}</div>`);
+    modelHtml.push(`<div class="cp-dropdown-group">${esc(isEn ? famLbl.en : famLbl.zh)}</div>`);
     for (const item of items) {
       const sel = item.value === handoffTargetModel;
-      const badge = item.badge ? `<span class="cp-opt-badge">${item.badge}</span>` : '';
+      const badge = item.badge ? `<span class="cp-opt-badge">${esc(item.badge)}</span>` : '';
       modelHtml.push(
-        `<button type="button" class="cp-dropdown-opt${sel ? ' is-selected' : ''}" role="option" aria-selected="${sel}" data-val="${item.value}">` +
-          `<span class="cp-opt-main"><span class="cp-opt-check">${sel ? '✓' : ''}</span><span>${item.label || item.value}</span></span>` +
+        `<button type="button" class="cp-dropdown-opt${sel ? ' is-selected' : ''}" role="option" aria-selected="${sel}" data-val="${esc(item.value)}">` +
+          `<span class="cp-opt-main"><span class="cp-opt-check">${sel ? '✓' : ''}</span><span>${esc(item.label || item.value)}</span></span>` +
           badge +
         `</button>`
       );
@@ -662,10 +690,30 @@ function initHandoffPickers() {
     if (!e.target.closest('.cp-dropdown')) closeAllHandoffDropdowns();
   });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') closeAllHandoffDropdowns();
+    if (e.key === 'Escape') {
+      closeAllHandoffDropdowns();
+      el('refModal')?.classList.add('hidden');
+      el('scopeConfirmModal')?.classList.add('hidden');
+    }
+    const openMenu = document.querySelector('.cp-dropdown.is-open .cp-dropdown-menu');
+    if (openMenu && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+      e.preventDefault();
+      const opts = [...openMenu.querySelectorAll('.cp-dropdown-opt:not(:disabled)')];
+      if (!opts.length) return;
+      const curIdx = opts.indexOf(document.activeElement);
+      const nextIdx = e.key === 'ArrowDown'
+        ? (curIdx + 1 + opts.length) % opts.length
+        : (curIdx - 1 + opts.length) % opts.length;
+      opts[nextIdx]?.focus();
+    }
   });
   renderHandoffPickers();
 }
+
+let surgeonCategory = 'all';
+let lastStateRevision = '';
+let activeModalRef = null;
+let latestUpdateInfo = null;
 
 function render(data) {
   if (!data || !data.ok) return;
@@ -673,8 +721,17 @@ function render(data) {
     lastRenderedCid = data.conversationId;
     lastFtsItems = null;
     highlightCat = null;
+    surgeonQuery = '';
+    if (el('surgeonSearch')) el('surgeonSearch').value = '';
+    if (el('ftsInput')) el('ftsInput').value = '';
   }
   currentState = data;
+  if (data.version && el('pluginVerBadge')) {
+    el('pluginVerBadge').textContent = `v${data.version}`;
+  }
+  if (el('chkCheckUpdates') && data.config) {
+    el('chkCheckUpdates').checked = data.config.checkUpdates !== false;
+  }
   if (Array.isArray(data.availableModels)) {
     updateDiscoveredModels(data.availableModels);
   }
@@ -1135,11 +1192,12 @@ function renderSurgeon(data) {
   const blocks = data.blocks || [];
   const q = surgeonQuery.trim().toLowerCase();
   const filtered = ui?.filterSurgeonBlocks
-    ? ui.filterSurgeonBlocks(blocks, { filter: surgeonFilter, query: surgeonQuery })
+    ? ui.filterSurgeonBlocks(blocks, { filter: surgeonFilter, category: surgeonCategory, query: surgeonQuery })
     : blocks.filter((b) => {
         if (surgeonFilter === 'active' && b.status !== 'active') return false;
         if (surgeonFilter === 'pinned' && !b.pinned) return false;
-        if (surgeonFilter === 'masked' && b.status === 'active') return false;
+        if (surgeonFilter === 'masked' && b.status !== 'masked') return false;
+        if (surgeonCategory !== 'all' && b.category !== surgeonCategory) return false;
         if (q && !((b.title || '').toLowerCase().includes(q) || (b.snippet || '').toLowerCase().includes(q))) return false;
         return true;
       });
@@ -1166,6 +1224,7 @@ function renderSurgeon(data) {
         <div class="blk-foot">
           <span class="mono muted">${fmtK(b.tokens)} · ${tr('分', 'Score')} ${b.score} · ${tr(`${b.age}轮前`, `${b.age}t ago`)}</span>
           <div class="blk-acts">
+            ${b.ref ? `<button class="mini-btn" data-view-ref="${esc(b.ref)}" type="button">${tr('原文', 'Raw')}</button>` : ''}
             ${!b.immutable ? `<button class="mini-btn" data-act="${b.pinned ? 'unpin' : 'pin'}" type="button">${b.pinned ? tr('解锁', 'Unpin') : 'Pin'}</button>` : ''}
             ${!b.immutable && b.status === 'active' ? `<button class="mini-btn" data-act="mask" type="button">${tr('归档', 'Archive')}</button>` : ''}
             ${b.status !== 'active' ? `<button class="mini-btn primary" data-act="restore" type="button">${tr('恢复', 'Restore')}</button>` : ''}
@@ -1175,6 +1234,8 @@ function renderSurgeon(data) {
       card.querySelectorAll('button[data-act]').forEach((btn) => {
         btn.onclick = () => doBlockAction(b.id, btn.dataset.act);
       });
+      const viewBtn = card.querySelector('button[data-view-ref]');
+      if (viewBtn) viewBtn.onclick = () => previewRef(viewBtn.dataset.viewRef);
       list.appendChild(card);
     });
   }
@@ -1262,13 +1323,22 @@ async function poll() {
   let data = null;
   try {
     const cid = getBoundCid();
-    const q = cid ? `?conversationId=${encodeURIComponent(cid)}` : '';
+    const qs = [];
+    if (cid) qs.push(`conversationId=${encodeURIComponent(cid)}`);
+    if (lastStateRevision && seqAtStart === mutationSeq) qs.push(`ifRevision=${encodeURIComponent(lastStateRevision)}`);
+    const q = qs.length ? `?${qs.join('&')}` : '';
     const res = await apiFetch(`/api/state${q}`, { cache: 'no-store' });
     if (res && typeof res.ok === 'boolean' && !res.ok) {
       throw new Error(`HTTP ${res.status || 500}`);
     }
     data = await res.json();
     pollFailCount = 0;
+    if (data?.unchanged) {
+      polling = false;
+      scheduleNextPoll();
+      return;
+    }
+    if (data?.revision) lastStateRevision = data.revision;
   } catch {
     pollFailCount++;
     const msg = pollFailCount >= 3
@@ -1416,7 +1486,14 @@ async function doBlockAction(blockId, action) {
     });
     const out = await res.json();
     if (out.ok) {
-      setHint(tr(`✓ 已执行 ${action}`, `✓ Executed ${action}`), 'ok', 2000);
+      const actLabels = {
+        pin: tr('Pin 锁定', 'Pin'),
+        unpin: tr('取消锁定', 'Unpin'),
+        mask: tr('归档遮蔽', 'Archive'),
+        restore: tr('无损恢复', 'Restore'),
+      };
+      setHint(tr(`✓ 已执行：${actLabels[action] || action}`, `✓ Done: ${actLabels[action] || action}`), 'ok', 2000);
+      lastStateRevision = '';
       await poll();
     } else {
       setHint(out.error || tr('块操作失败', 'Block action failed'), 'err', 2500);
@@ -1542,18 +1619,155 @@ async function doFtsSearch() {
   }
 }
 
-async function previewRef(ref) {
+async function previewRef(ref, startLine = 1, append = false) {
   try {
     const cid = getBoundCid() || currentState?.conversationId || '';
     const qCid = cid ? `&conversationId=${encodeURIComponent(cid)}` : '';
-    const res = await apiFetch(`/api/archive/ref?ref=${encodeURIComponent(ref)}${qCid}`, { cache: 'no-store' });
+    const endLine = startLine + 399;
+    const res = await apiFetch(`/api/archive/ref?ref=${encodeURIComponent(ref)}&startLine=${startLine}&endLine=${endLine}${qCid}`, { cache: 'no-store' });
     const out = await res.json();
     if (!out.ok) return setHint(out.error || tr('读取失败', 'Read failed'), 'err', 2500);
+    activeModalRef = {
+      ref: out.item.ref,
+      endLine: out.item.endLine,
+      totalLines: out.item.totalLines,
+    };
     el('modalTitle').textContent = `${out.item.ref} · ${out.item.title}`;
-    el('modalBody').textContent = out.item.content;
+    if (el('modalMeta')) {
+      el('modalMeta').textContent = tr(
+        `显示第 1–${out.item.endLine} 行 / 共 ${out.item.totalLines} 行`,
+        `Showing lines 1–${out.item.endLine} of ${out.item.totalLines}`
+      );
+      el('modalMeta').classList.remove('hidden');
+    }
+    if (append) {
+      el('modalBody').textContent += '\n' + out.item.content;
+    } else {
+      el('modalBody').textContent = out.item.content;
+    }
+    if (el('modalLoadMore')) {
+      el('modalLoadMore').classList.toggle('hidden', out.item.endLine >= out.item.totalLines);
+    }
     el('refModal').classList.remove('hidden');
   } catch {
     setHint(tr('打开归档原文失败', 'Failed to open archived raw text'), 'err', 2500);
+  }
+}
+
+async function doBatchSurgeon(action) {
+  if (!currentState?.blocks) return;
+  const cid = getBoundCid() || currentState?.conversationId;
+  const candidates = action === 'mask'
+    ? currentState.blocks.filter((b) => !b.immutable && !b.pinned && b.status === 'active' && b.score < 60).map((b) => b.id)
+    : currentState.blocks.filter((b) => !b.immutable && b.status === 'masked').map((b) => b.id);
+  if (!candidates.length) {
+    setHint(tr('没有符合批量处理条件的块', 'No matching blocks for batch action'), '', 2200);
+    return;
+  }
+  mutationSeq++;
+  lastStateRevision = '';
+  try {
+    const res = await apiFetch('/api/block-batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ conversationId: cid, action, blockIds: candidates }),
+    });
+    const out = await res.json();
+    if (out.ok) {
+      setHint(tr(`✓ 已批量处理 ${out.affected} 个块`, `✓ Updated ${out.affected} blocks`), 'ok', 2500);
+      await poll();
+    } else {
+      setHint(out.error || tr('批量操作失败', 'Batch action failed'), 'err', 2500);
+    }
+  } catch {
+    setHint(tr('批量操作失败', 'Batch action failed'), 'err', 2500);
+  }
+}
+
+async function checkPluginUpdates(force = false) {
+  try {
+    const q = force ? '?force=1' : '';
+    const res = await apiFetch(`/api/update-check${q}`, { cache: 'no-store' });
+    const info = await res.json();
+    latestUpdateInfo = info;
+    const banner = el('updateBanner');
+    if (!banner) return;
+    if (info?.ok && info.hasUpdate && (!info.dismissed || force)) {
+      el('updateBannerText').textContent = tr(
+        `🚀 发现 ContextPilot 新版本 v${info.latestVersion}（当前 v${info.currentVersion}）`,
+        `🚀 ContextPilot v${info.latestVersion} available (current v${info.currentVersion})`
+      );
+      if (el('updateReleaseLink') && info.releaseUrl) {
+        el('updateReleaseLink').href = info.releaseUrl;
+      }
+      if (el('updateApplyBtn')) {
+        el('updateApplyBtn').classList.toggle('hidden', !info.assetUrl);
+      }
+      banner.classList.remove('hidden');
+    } else {
+      banner.classList.add('hidden');
+      if (force) {
+        setHint(
+          info?.ok
+            ? tr(`✓ 当前已是最新版本 v${info.currentVersion}`, `✓ Up to date (v${info.currentVersion})`)
+            : (info?.error || tr('检查更新失败', 'Update check failed')),
+          info?.ok ? 'ok' : 'err',
+          3000
+        );
+      }
+    }
+  } catch {
+    if (force) setHint(tr('检查更新失败', 'Update check failed'), 'err', 2500);
+  }
+}
+
+async function applyPluginUpdate() {
+  const btn = el('updateApplyBtn');
+  if (btn) btn.disabled = true;
+  setHint(tr('正在下载并校验 SHA-256 更新包…', 'Downloading & verifying SHA-256 update archive…'), '', 10000);
+  try {
+    const res = await apiFetch('/api/update-apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        assetUrl: latestUpdateInfo?.assetUrl || '',
+        sha256Url: latestUpdateInfo?.sha256Url || '',
+        latestVersion: latestUpdateInfo?.latestVersion || '',
+      }),
+    });
+    const out = await res.json();
+    if (out.ok) {
+      el('updateBanner')?.classList.add('hidden');
+      setHint(
+        tr(`✓ 已更新到 v${out.updatedTo}，请在插件管理器重新开关 ContextPilot 生效`, `✓ Updated to v${out.updatedTo}. Toggle ContextPilot in Plugins Manager to reload.`),
+        'ok',
+        8000
+      );
+    } else {
+      setHint(out.error || tr('自动更新失败', 'Update failed'), 'err', 4000);
+    }
+  } catch {
+    setHint(tr('自动更新失败', 'Update failed'), 'err', 3500);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function exportDiagnosticReport() {
+  const cid = getBoundCid() || currentState?.conversationId || '';
+  const q = cid ? `?conversationId=${encodeURIComponent(cid)}` : '';
+  try {
+    const res = await apiFetch(`/api/export-report${q}`, { cache: 'no-store' });
+    const out = await res.json();
+    if (!out.ok) return setHint(out.error || tr('导出失败', 'Export failed'), 'err', 2500);
+    activeModalRef = null;
+    el('modalTitle').textContent = out.filename || 'Diagnostic Report';
+    el('modalMeta')?.classList.add('hidden');
+    el('modalLoadMore')?.classList.add('hidden');
+    el('modalBody').textContent = out.markdown;
+    el('refModal').classList.remove('hidden');
+  } catch {
+    setHint(tr('导出诊断报告失败', 'Failed to export report'), 'err', 2500);
   }
 }
 
@@ -1889,7 +2103,7 @@ function renderUsageSummary(summary) {
         </label>
       </div>
       ${abChart ? `
-        ${renderLegendHtml(abChart.legendItems, tr('柱高=均水位 · 方案C构成', 'Height=Avg Ctx · Scheme C'))}
+        ${renderLegendHtml(abChart.legendItems, tr('柱高=均水位 · 内容构成', 'Height=Avg Ctx · Composition'))}
         <div class="uc-chart-box">${abChart.svg}</div>
         <div class="ab-delta-grid">
           ${fmtDeltaPill(tr('单次能耗', 'Energy/t'), dlt.energyPct, '%')}
@@ -1928,12 +2142,12 @@ function renderUsageSummary(summary) {
     ${mainSectionHtml}
     <div class="usage-grid-3">
       <div class="usage-card">
-        <span class="muted">${tr(`前 6 天 (${prev6?.dateRange || ''})`, `Prev 6D (${prev6?.dateRange || ''})`)}</span>
+        <span class="muted">${esc(tr(`前 6 天 (${prev6?.dateRange || ''})`, `Prev 6D (${prev6?.dateRange || ''})`))}</span>
         <strong class="mono">${prev6?.energyPerTurnK ?? 0}K${tr('/次', '/t')}</strong>
         <span class="muted uc-sub">${tr(`日均 /compact ${prev6?.avgDailyCompactions ?? 0} · 水位 ${Math.round(prev6?.avgContextK || 0)}K`, `/compact ${prev6?.avgDailyCompactions ?? 0}/d · ${Math.round(prev6?.avgContextK || 0)}K`)}</span>
       </div>
       <div class="usage-card">
-        <span class="muted">${tr(`今日 (${today?.dateLabel || ''})`, `Today (${today?.dateLabel || ''})`)}</span>
+        <span class="muted">${esc(tr(`今日 (${today?.dateLabel || ''})`, `Today (${today?.dateLabel || ''})`))}</span>
         <strong class="mono">${today?.energyPerTurnK ?? 0}K${tr('/次', '/t')} ${deltaHtml}</strong>
         <span class="muted uc-sub">${tr(`/compact ${today?.compactions ?? 0}次 · 水位 ${Math.round(today?.avgContextK || 0)}K`, `/compact ${today?.compactions ?? 0} · ${Math.round(today?.avgContextK || 0)}K`)}</span>
       </div>
@@ -2086,7 +2300,60 @@ document.querySelectorAll('input[name="l3Mode"]').forEach((r) => {
 el('btnRunL1').onclick = () => doManualCompact('L1');
 el('btnRunL2').onclick = () => doManualCompact('L2');
 
-el('surgeonSearch').oninput = (e) => { surgeonQuery = e.target.value; if (currentState) renderSurgeon(currentState); };
+let surgeonSearchTimer = null;
+el('surgeonSearch').oninput = (e) => {
+  surgeonQuery = e.target.value;
+  clearTimeout(surgeonSearchTimer);
+  surgeonSearchTimer = setTimeout(() => { if (currentState) renderSurgeon(currentState); }, 160);
+};
+document.querySelectorAll('.cat-btn').forEach((b) => {
+  b.onclick = () => {
+    surgeonCategory = b.dataset.cat || 'all';
+    document.querySelectorAll('.cat-btn').forEach((x) => x.classList.toggle('active', x === b));
+    if (currentState) renderSurgeon(currentState);
+  };
+});
+if (el('btnBatchMaskLow')) el('btnBatchMaskLow').onclick = () => doBatchSurgeon('mask');
+if (el('btnBatchRestoreAll')) el('btnBatchRestoreAll').onclick = () => doBatchSurgeon('restore');
+if (el('chkCheckUpdates')) el('chkCheckUpdates').onchange = (e) => updateConfig({ checkUpdates: e.target.checked }, 'global');
+if (el('btnCheckUpdateNow')) el('btnCheckUpdateNow').onclick = () => checkPluginUpdates(true);
+if (el('btnExportReport')) el('btnExportReport').onclick = exportDiagnosticReport;
+if (el('updateApplyBtn')) el('updateApplyBtn').onclick = applyPluginUpdate;
+if (el('updateDismissBtn')) {
+  el('updateDismissBtn').onclick = async () => {
+    el('updateBanner')?.classList.add('hidden');
+    if (latestUpdateInfo?.latestVersion) {
+      try {
+        await apiFetch('/api/update-dismiss', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ version: latestUpdateInfo.latestVersion }),
+        });
+      } catch {}
+    }
+  };
+}
+if (el('modalLoadMore')) {
+  el('modalLoadMore').onclick = () => {
+    if (activeModalRef?.ref) previewRef(activeModalRef.ref, activeModalRef.endLine + 1, true);
+  };
+}
+if (el('modalCopyBtn')) {
+  el('modalCopyBtn').onclick = async () => {
+    const text = el('modalBody')?.textContent || '';
+    if (!text) return;
+    try {
+      await apiFetch('/api/copy-compact', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text }),
+      });
+      setHint(tr('✓ 已复制到剪贴板', '✓ Copied to clipboard'), 'ok', 2000);
+    } catch {
+      setHint(tr('复制失败', 'Copy failed'), 'err', 2000);
+    }
+  };
+}
 document.querySelectorAll('.fp-btn').forEach((b) => {
   b.onclick = () => {
     surgeonFilter = b.dataset.sf;
@@ -2124,3 +2391,4 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('focus', () => { if (!document.hidden) poll(); });
 poll();
 if (el('usageSummaryDetails')?.open) loadUsageSummary();
+setTimeout(() => checkPluginUpdates(false), 2000);
