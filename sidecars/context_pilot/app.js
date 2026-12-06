@@ -61,7 +61,7 @@ const I18N = {
     },
     scopeIsolated: '独立配置',
     scopeGlobal: '跟随全局',
-    resetSessionBtn: '全部恢复全局',
+    resetSessionBtn: '恢复全局',
     scopeConfirmTitle: '⚠️ 切换为全局生效模式？',
     scopeConfirmBody: '取消「仅对当前会话生效」后，后续对上下文上限、阶段与 L0–L3 阈值的修改将写入<strong>全局默认配置</strong>：<ul><li>所有未单独覆写的其他会话都会同步生效；</li><li>若调低上限或收紧阈值，其他高水位会话可能会因此触发自动压缩或新建交接会话。</li></ul>',
     scopeConfirmCancel: '保持仅当前会话',
@@ -1684,47 +1684,101 @@ async function doBatchSurgeon(action) {
   }
 }
 
+function setUpdateStatus(text, tone = '') {
+  const line = el('updateStatusLine');
+  if (!line) return;
+  if (!text) {
+    line.textContent = '';
+    line.className = 'update-status-line hidden';
+    return;
+  }
+  line.textContent = text;
+  line.className = tone ? `update-status-line ${tone}` : 'update-status-line';
+}
+
 async function checkPluginUpdates(force = false) {
+  const btn = el('btnCheckUpdateNow');
+  if (force) {
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = tr('检查中…', 'Checking…');
+    }
+    setUpdateStatus(tr('正在连接 GitHub Releases 检查版本…', 'Checking GitHub Releases…'));
+  }
   try {
     const q = force ? '?force=1' : '';
     const res = await apiFetch(`/api/update-check${q}`, { cache: 'no-store' });
     const info = await res.json();
     latestUpdateInfo = info;
+    if (el('pluginVerBadge') && info?.currentVersion) {
+      el('pluginVerBadge').textContent = `v${info.currentVersion}`;
+    }
     const banner = el('updateBanner');
-    if (!banner) return;
     if (info?.ok && info.hasUpdate && (!info.dismissed || force)) {
-      el('updateBannerText').textContent = tr(
+      const msg = tr(
         `🚀 发现 ContextPilot 新版本 v${info.latestVersion}（当前 v${info.currentVersion}）`,
         `🚀 ContextPilot v${info.latestVersion} available (current v${info.currentVersion})`
       );
-      if (el('updateReleaseLink') && info.releaseUrl) {
-        el('updateReleaseLink').href = info.releaseUrl;
+      if (banner) {
+        el('updateBannerText').textContent = msg;
+        if (el('updateReleaseLink') && info.releaseUrl) {
+          el('updateReleaseLink').href = info.releaseUrl;
+        }
+        if (el('updateApplyBtn')) {
+          el('updateApplyBtn').classList.toggle('hidden', !info.assetUrl);
+        }
+        banner.classList.remove('hidden');
       }
-      if (el('updateApplyBtn')) {
-        el('updateApplyBtn').classList.toggle('hidden', !info.assetUrl);
-      }
-      banner.classList.remove('hidden');
-    } else {
-      banner.classList.add('hidden');
       if (force) {
-        setHint(
-          info?.ok
-            ? tr(`✓ 当前已是最新版本 v${info.currentVersion}`, `✓ Up to date (v${info.currentVersion})`)
-            : (info?.error || tr('检查更新失败', 'Update check failed')),
-          info?.ok ? 'ok' : 'err',
-          3000
+        setUpdateStatus(
+          tr(
+            `🚀 发现新版本 v${info.latestVersion}（当前 v${info.currentVersion}），已在顶部显示一键更新横幅`,
+            `🚀 New version v${info.latestVersion} found (current v${info.currentVersion}). See top banner to update.`
+          ),
+          'ok'
         );
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    } else {
+      if (banner) banner.classList.add('hidden');
+      if (force) {
+        const msg = info?.ok
+          ? tr(
+            `✓ 当前已是最新版本 v${info.currentVersion}${info.latestVersion ? `（远端最新 v${info.latestVersion}）` : ''}`,
+            `✓ Up to date: v${info.currentVersion}${info.latestVersion ? ` (remote v${info.latestVersion})` : ''}`
+          )
+          : tr(
+            `✕ 检查更新失败：${info?.error || '无法连接 GitHub Releases'}`,
+            `✕ Update check failed: ${info?.error || 'Unable to reach GitHub Releases'}`
+          );
+        const tone = info?.ok ? 'ok' : 'err';
+        setUpdateStatus(msg, tone);
+        setHint(msg, tone, 3500);
       }
     }
-  } catch {
-    if (force) setHint(tr('检查更新失败', 'Update check failed'), 'err', 2500);
+  } catch (err) {
+    if (force) {
+      const msg = tr(
+        `✕ 检查更新失败：${err?.message || '网络或接口异常'}`,
+        `✕ Update check failed: ${err?.message || 'Network or API error'}`
+      );
+      setUpdateStatus(msg, 'err');
+      setHint(msg, 'err', 3500);
+    }
+  } finally {
+    if (force && btn) {
+      btn.disabled = false;
+      btn.textContent = (I18N_DOM[currentLang] || I18N_DOM.zh).btnCheckUpdateNow || tr('检查更新', 'Check Updates');
+    }
   }
 }
 
 async function applyPluginUpdate() {
   const btn = el('updateApplyBtn');
   if (btn) btn.disabled = true;
-  setHint(tr('正在下载并校验 SHA-256 更新包…', 'Downloading & verifying SHA-256 update archive…'), '', 10000);
+  const startMsg = tr('正在下载并校验 SHA-256 更新包…', 'Downloading & verifying SHA-256 update archive…');
+  setHint(startMsg, '', 10000);
+  setUpdateStatus(startMsg);
   try {
     const res = await apiFetch('/api/update-apply', {
       method: 'POST',
@@ -1738,16 +1792,21 @@ async function applyPluginUpdate() {
     const out = await res.json();
     if (out.ok) {
       el('updateBanner')?.classList.add('hidden');
-      setHint(
-        tr(`✓ 已更新到 v${out.updatedTo}，请在插件管理器重新开关 ContextPilot 生效`, `✓ Updated to v${out.updatedTo}. Toggle ContextPilot in Plugins Manager to reload.`),
-        'ok',
-        8000
+      const okMsg = tr(
+        `✓ 已更新到 v${out.updatedTo}，请在插件管理器重新开关 ContextPilot 生效`,
+        `✓ Updated to v${out.updatedTo}. Toggle ContextPilot in Plugins Manager to reload.`
       );
+      setHint(okMsg, 'ok', 8000);
+      setUpdateStatus(okMsg, 'ok');
     } else {
-      setHint(out.error || tr('自动更新失败', 'Update failed'), 'err', 4000);
+      const errMsg = out.error || tr('自动更新失败', 'Update failed');
+      setHint(errMsg, 'err', 4000);
+      setUpdateStatus(`✕ ${errMsg}`, 'err');
     }
   } catch {
-    setHint(tr('自动更新失败', 'Update failed'), 'err', 3500);
+    const errMsg = tr('自动更新失败', 'Update failed');
+    setHint(errMsg, 'err', 3500);
+    setUpdateStatus(`✕ ${errMsg}`, 'err');
   } finally {
     if (btn) btn.disabled = false;
   }

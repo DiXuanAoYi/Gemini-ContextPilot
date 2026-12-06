@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>ContextPilot · Context Compression & Watermark Monitor</title>
   <script src="/preload.js"></script>
-  <link rel="stylesheet" href="/styles.css?v=26" />
+  <link rel="stylesheet" href="/styles.css?v=27" />
 </head>
 <body>
   <div class="shell">
@@ -52,7 +52,7 @@
       </label>
       <div class="scope-right">
         <span class="scope-badge" id="scopeBadge">跟随全局</span>
-        <button class="link-btn hidden" id="resetSessionBtn" type="button">全部恢复全局</button>
+        <button class="link-btn hidden" id="resetSessionBtn" type="button">恢复全局</button>
       </div>
     </div>
 
@@ -370,7 +370,7 @@
       <div class="panel">
         <div class="sec-head">
           <span data-i18n="maintTitle">更新与诊断</span>
-          <span class="mono muted" id="pluginVerBadge">v1.8.0</span>
+          <span class="mono muted" id="pluginVerBadge">v1.8.1</span>
         </div>
         <label class="inline-chk">
           <input type="checkbox" id="chkCheckUpdates" checked />
@@ -380,6 +380,7 @@
           <button class="btn-ghost" id="btnCheckUpdateNow" type="button" data-i18n="btnCheckUpdateNow">检查更新</button>
           <button class="btn-ghost" id="btnExportReport" type="button" data-i18n="btnExportReport">导出诊断报告</button>
         </div>
+        <div id="updateStatusLine" class="update-status-line hidden" role="status"></div>
       </div>
     </section>
 
@@ -504,7 +505,7 @@
     </div>
   </div>
 
-  <script src="/ui-helpers.js?v=26"></script>
-  <script src="/app.js?v=26"></script>
+  <script src="/ui-helpers.js?v=27"></script>
+  <script src="/app.js?v=27"></script>
 </body>
 </html>

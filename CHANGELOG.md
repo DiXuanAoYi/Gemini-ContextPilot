@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.8.1
+- Fix: Added loading state (`Checking…`), inline status bar (`#updateStatusLine`), and smooth scroll-to-banner feedback when clicking "Check Updates" in the Strategy tab.
+- UI: Restored the scope reset button label from "全部恢复全局" back to "恢复全局".
+
 ## 1.8.0
 - Add: **GitHub Release Auto-Update Checker & One-Click Safe Updater** (`core/updater.mjs`, `scripts/update.mjs`, Sidecar banner & `POST /api/update-apply`) — 24h cached read-only version check, SHA-256 archive verification, GitHub origin allowlist, and code-only sync that preserves `plugin_data/context-pilot`.
 - Add: **Unified Model Registry (`core/model-registry.mjs`)** — single source of truth for model ID normalization, effort specs, context hard limits, and split >200K input/output tiered pricing (fixes compound suffix regex `-tiered-high`, `gpt-5-4`/`gpt-4-1` limit matching, and `claude-opus-4-6` spec drift).

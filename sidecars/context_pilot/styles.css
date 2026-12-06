@@ -1065,6 +1065,24 @@ select optgroup {
   gap: 6px;
   flex-shrink: 0;
 }
+.update-status-line {
+  margin-top: 7px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  font-size: 11px;
+  line-height: 1.4;
+  background: var(--inner-bg);
+  border: 1px solid var(--card-border);
+  color: var(--text-secondary);
+}
+.update-status-line.ok {
+  color: var(--ok-fg);
+  border-color: var(--ok-fg);
+}
+.update-status-line.err {
+  color: var(--err-fg);
+  border-color: var(--err-fg);
+}
 
 /* Surgeon category & batch toolbar */
 .cat-btn {
