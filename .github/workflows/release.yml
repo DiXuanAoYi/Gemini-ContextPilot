@@ -58,14 +58,15 @@ jobs:
 
       - name: Extract changelog notes
         run: |
-          node -e "
-            const fs = require('node:fs');
-            const md = fs.readFileSync('CHANGELOG.md', 'utf8');
-            const ver = (process.env.GITHUB_REF_NAME || '').replace(/^v/i, '').replace(/[.*+?^$()|[\]\\]/g, '\\$&');
-            const re = new RegExp('## ' + ver + '\\r?\\n([\\s\\S]*?)(?=\\r?\\n## |$)');
-            const m = md.match(re);
-            fs.writeFileSync('dist/RELEASE_NOTES.md', m ? m[1].trim() : 'Release ' + (process.env.GITHUB_REF_NAME || ''));
-          "
+          node <<'EOF'
+          const fs = require('node:fs');
+          const md = fs.readFileSync('CHANGELOG.md', 'utf8');
+          const rawVer = (process.env.GITHUB_REF_NAME || '').replace(/^v/i, '');
+          const ver = rawVer.replace(/[.*+?^$()|[\]\\]/g, '\\$&');
+          const re = new RegExp('## ' + ver + '\\r?\\n([\\s\\S]*?)(?=\\r?\\n## |$)');
+          const m = md.match(re);
+          fs.writeFileSync('dist/RELEASE_NOTES.md', m ? m[1].trim() : 'Release ' + (process.env.GITHUB_REF_NAME || ''));
+          EOF
 
       - name: Create GitHub Release with Assets
         env:
