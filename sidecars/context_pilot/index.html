@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>ContextPilot · Context Compression & Watermark Monitor</title>
   <script src="/preload.js"></script>
-  <link rel="stylesheet" href="/styles.css?v=24" />
+  <link rel="stylesheet" href="/styles.css?v=25" />
 </head>
 <body>
   <div class="shell">
@@ -42,7 +42,7 @@
       </label>
       <div class="scope-right">
         <span class="scope-badge" id="scopeBadge">跟随全局</span>
-        <button class="link-btn hidden" id="resetSessionBtn" type="button">恢复全局</button>
+        <button class="link-btn hidden" id="resetSessionBtn" type="button">全部恢复全局</button>
       </div>
     </div>
 
@@ -70,7 +70,19 @@
           </div>
           <div class="custom-max-input-row">
             <input class="search-input" id="customMaxInput" type="text" data-i18n-ph="customMaxPh" placeholder="自定义，如 300k / 1.5M / 128000" />
-            <button class="chip-btn primary-chip" id="customMaxApplyBtn" type="button" data-i18n="applyBtn">应用</button>
+            <button class="chip-btn primary-chip" id="customMaxApplyBtn" type="button" data-i18n="applySessionBtn">仅当前</button>
+            <button class="chip-btn" id="customMaxGlobalBtn" type="button" data-i18n="applyGlobalBtn">设为全局</button>
+          </div>
+          <div class="cap-global-row">
+            <span class="cap-global-meta">
+              <span data-i18n="globalDefaultLbl">全局默认:</span>
+              <strong class="mono" id="capGlobalVal">256K</strong>
+              <span class="cap-sync-tag" id="capSyncTag">· 已同步</span>
+            </span>
+            <div class="cap-global-actions">
+              <button class="link-btn hidden" id="promoteCurrentCapBtn" type="button">设为全局</button>
+              <button class="chip-btn hidden" id="resetCapBtn" type="button">恢复全局 (256K)</button>
+            </div>
           </div>
         </div>
 
@@ -256,7 +268,10 @@
       <div class="panel">
         <div class="sec-head">
           <span id="tCapTitle">上下文窗口上限基准</span>
-          <span class="mono muted" id="policyCapVal">200K</span>
+          <span class="mono muted small">
+            <span data-i18n="curShortLbl">当前</span> <strong id="policyCapVal">200K</strong>
+            · <span data-i18n="globalShortLbl">全局</span> <strong id="policyGlobalCapVal">256K</strong>
+          </span>
         </div>
         <div class="cap-policy-row">
           <div class="preset-chips">
@@ -266,7 +281,12 @@
           </div>
           <div class="custom-max-input-row">
             <input class="search-input" id="policyCustomMaxInput" type="text" data-i18n-ph="policyCustomMaxPh" placeholder="自定义，如 300k / 1.5M" />
-            <button class="chip-btn primary-chip" id="policyCustomMaxApplyBtn" type="button" data-i18n="applyBtn">应用</button>
+            <button class="chip-btn primary-chip" id="policyCustomMaxApplyBtn" type="button" data-i18n="applySessionBtn">仅当前</button>
+            <button class="chip-btn" id="policyCustomMaxGlobalBtn" type="button" data-i18n="applyGlobalBtn">设为全局</button>
+          </div>
+          <div class="cap-global-row hidden" id="policyCapResetRow">
+            <span class="muted small" data-i18n="policyCapIsoHint">当前会话使用独立上限</span>
+            <button class="link-btn" id="policyResetCapBtn" type="button">恢复全局 (256K)</button>
           </div>
         </div>
       </div>

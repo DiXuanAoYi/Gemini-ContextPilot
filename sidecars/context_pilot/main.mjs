@@ -7,14 +7,18 @@ import { SidecarApp, Response } from 'sidecar_sdk';
 
 import {
   loadConfig,
+  loadGlobalConfig,
   saveConfig,
   resetSessionConfig,
+  resetSessionCap,
   hasSessionOverride,
-  loadSessionOverride,
+  hasSessionCapOverride,
+  getSessionOverrideKeys,
   inheritSessionConfig,
   PHASE_PRESETS,
   PRESET_MAX_TOKENS,
   parseTokenCeiling,
+  formatTokenCap,
 } from '../../core/config.mjs';
 import {
   saveArchive,
@@ -208,11 +212,14 @@ app.api('/api/state', async (data) => {
   const cfg = loadConfig(cid);
 
   if (!cid) {
+    const globalCfg = loadGlobalConfig();
     return {
       ok: true,
       empty: true,
       config: cfg,
+      globalMaxTokens: globalCfg.maxTokens,
       hasSessionOverride: false,
+      hasSessionCapOverride: false,
       sessionOverrideKeys: [],
       presetMaxTokens: PRESET_MAX_TOKENS,
       phasePresets: PHASE_PRESETS,
@@ -323,6 +330,7 @@ app.api('/api/state', async (data) => {
     modelLimit,
     stepCount,
     maxTokens,
+    globalMaxTokens: loadGlobalConfig().maxTokens,
     presetMaxTokens: PRESET_MAX_TOKENS,
     warnPercent: cfg.l3Pct || cfg.warnPercent || 80,
     percent,
@@ -330,7 +338,8 @@ app.api('/api/state', async (data) => {
     activePhase,
     config: cfg,
     hasSessionOverride: hasSessionOverride(cid),
-    sessionOverrideKeys: Object.keys(loadSessionOverride(cid)),
+    hasSessionCapOverride: hasSessionCapOverride(cid),
+    sessionOverrideKeys: getSessionOverrideKeys(cid),
     phasePresets: PHASE_PRESETS,
     categories: effectiveCategories,
     topHogs,
@@ -418,11 +427,32 @@ app.api('/api/config', async (data) => {
     return {
       ok: true,
       config: saved,
+      globalMaxTokens: loadGlobalConfig().maxTokens,
       scope: appliedScope,
       hasSessionOverride: hasSessionOverride(cid),
+      hasSessionCapOverride: hasSessionCapOverride(cid),
     };
   } catch (err) {
     return { ok: false, error: err?.message || '保存策略失败' };
+  }
+}, 'POST');
+
+app.api('/api/config/reset-cap', async (data) => {
+  try {
+    const cid = String(data?.conversationId || '').trim() || queryLatestConversationId();
+    if (!cid) return { ok: false, error: 'No active conversation' };
+    const config = resetSessionCap(cid);
+    const globalMax = loadGlobalConfig().maxTokens;
+    recordEvent(cid, 'CONFIG', `当前会话上下文上限已恢复为全局默认 (${formatTokenCap(globalMax)})`);
+    return {
+      ok: true,
+      config,
+      globalMaxTokens: globalMax,
+      hasSessionOverride: hasSessionOverride(cid),
+      hasSessionCapOverride: false,
+    };
+  } catch (err) {
+    return { ok: false, error: err?.message || '恢复全局上限失败' };
   }
 }, 'POST');
 
@@ -431,8 +461,15 @@ app.api('/api/config/reset-session', async (data) => {
     const cid = String(data?.conversationId || '').trim() || queryLatestConversationId();
     if (!cid) return { ok: false, error: 'No active conversation' };
     const config = resetSessionConfig(cid);
-    recordEvent(cid, 'CONFIG', '已恢复为全局默认上下文配置');
-    return { ok: true, config, hasSessionOverride: false };
+    const globalMax = loadGlobalConfig().maxTokens;
+    recordEvent(cid, 'CONFIG', `已全部恢复为全局默认上下文配置 (上限 ${formatTokenCap(globalMax)})`);
+    return {
+      ok: true,
+      config,
+      globalMaxTokens: globalMax,
+      hasSessionOverride: false,
+      hasSessionCapOverride: false,
+    };
   } catch (err) {
     return { ok: false, error: err?.message || '重置会话配置失败' };
   }

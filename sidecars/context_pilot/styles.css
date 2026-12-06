@@ -285,6 +285,34 @@ html, body {
 .custom-max-input-row .search-input { margin-bottom: 0; flex: 1; }
 .primary-chip { background: var(--accent); border-color: var(--accent); color: #ffffff; }
 .primary-chip:hover { opacity: 0.92; background: var(--accent); }
+.cap-global-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--card-border);
+  font-size: 11px;
+}
+.cap-global-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-muted);
+}
+.cap-global-meta strong { color: var(--text-primary); }
+.cap-sync-tag { font-size: 10.5px; color: var(--ok, #22c55e); }
+.cap-sync-tag.isolated { color: var(--warn, #f59e0b); }
+.cap-global-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.cap-global-actions .chip-btn {
+  padding: 2px 7px;
+  font-size: 10.5px;
+}
 
 .bar-track {
   position: relative;

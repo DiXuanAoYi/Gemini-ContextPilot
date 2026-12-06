@@ -22,11 +22,16 @@ process.env.PLUGIN_DATA = TEST_DATA_DIR;
 
 const {
   loadConfig,
+  loadGlobalConfig,
   saveConfig,
   resetSessionConfig,
+  resetSessionCap,
   hasSessionOverride,
+  hasSessionCapOverride,
   inheritSessionConfig,
   PRESET_MAX_TOKENS,
+  DEFAULT_GLOBAL_MAX_TOKENS,
+  DEFAULT_INITIAL_SESSION_MAX_TOKENS,
   parseTokenCeiling,
 } = await import('../core/config.mjs');
 const {
@@ -74,14 +79,37 @@ async function test(name, fn) {
 
 console.log('Running ContextPilot Test Suite...\n');
 
-// 1. Config persistence & 200K/500K/1M + custom ceiling parsing
-await test('Config defaults, 200K/500K/1M presets & custom token ceiling input', () => {
-  const cfg = loadConfig();
+// 1. Config persistence & 200K/500K/1M + custom ceiling parsing + initial 256K global / 200K session default
+await test('Config defaults (256K global / 200K initial session), presets & custom token ceiling input', () => {
+  const globalCfg = loadGlobalConfig();
   assert.deepEqual(PRESET_MAX_TOKENS, [200000, 500000, 1000000]);
-  assert.equal(cfg.maxTokens, 200000);
-  assert.equal(cfg.autoSilent, true);
-  assert.equal(cfg.l0Enabled, true);
-  assert.equal(cfg.l3Pct, 80);
+  assert.equal(DEFAULT_GLOBAL_MAX_TOKENS, 256000);
+  assert.equal(DEFAULT_INITIAL_SESSION_MAX_TOKENS, 200000);
+  assert.equal(globalCfg.maxTokens, 256000);
+  assert.equal(globalCfg.autoSilent, true);
+  assert.equal(globalCfg.l0Enabled, true);
+  assert.equal(globalCfg.l3Pct, 80);
+
+  // First-time untouched session starts at 200K while global baseline is 256K
+  const freshSessionCfg = loadConfig('conv-fresh-init');
+  assert.equal(freshSessionCfg.maxTokens, 200000);
+  assert.equal(hasSessionCapOverride('conv-fresh-init'), true);
+  assert.equal(hasSessionOverride('conv-fresh-init'), true);
+
+  // Cap-only reset restores session cap to 256K without snapping back to 200K, while preserving other overrides
+  saveConfig({ l3Pct: 86 }, { conversationId: 'conv-fresh-init', scope: 'session' });
+  const capResetCfg = resetSessionCap('conv-fresh-init');
+  assert.equal(capResetCfg.maxTokens, 256000);
+  assert.equal(capResetCfg.l3Pct, 86);
+  assert.equal(hasSessionCapOverride('conv-fresh-init'), false);
+  assert.equal(hasSessionOverride('conv-fresh-init'), true);
+
+  // Full session reset restores both cap (256K) and all policy overrides
+  const fullResetCfg = resetSessionConfig('conv-fresh-init');
+  assert.equal(fullResetCfg.maxTokens, 256000);
+  assert.equal(fullResetCfg.l3Pct, 80);
+  assert.equal(hasSessionCapOverride('conv-fresh-init'), false);
+  assert.equal(hasSessionOverride('conv-fresh-init'), false);
 
   assert.equal(parseTokenCeiling('500k'), 500000);
   assert.equal(parseTokenCeiling('1.5M'), 1500000);

@@ -61,7 +61,7 @@ const I18N = {
     },
     scopeIsolated: '独立配置',
     scopeGlobal: '跟随全局',
-    resetSessionBtn: '恢复全局',
+    resetSessionBtn: '全部恢复全局',
     scopeConfirmTitle: '⚠️ 切换为全局生效模式？',
     scopeConfirmBody: '取消「仅对当前会话生效」后，后续对上下文上限、阶段与 L0–L3 阈值的修改将写入<strong>全局默认配置</strong>：<ul><li>所有未单独覆写的其他会话都会同步生效；</li><li>若调低上限或收紧阈值，其他高水位会话可能会因此触发自动压缩或新建交接会话。</li></ul>',
     scopeConfirmCancel: '保持仅当前会话',
@@ -102,7 +102,7 @@ const I18N = {
     },
     scopeIsolated: 'Isolated',
     scopeGlobal: 'Global',
-    resetSessionBtn: 'Reset',
+    resetSessionBtn: 'Reset All',
     scopeConfirmTitle: '⚠️ Switch to Global Mode?',
     scopeConfirmBody: 'Turning off "Current session only" writes subsequent ceiling, phase, and L0–L3 edits to <strong>global defaults</strong>:<ul><li>All other sessions without isolated overrides will update immediately;</li><li>Lowering the ceiling or tightening thresholds may trigger auto-compaction or handoff chats in other high-usage sessions.</li></ul>',
     scopeConfirmCancel: 'Keep Session Only',
@@ -178,6 +178,12 @@ const I18N_DOM = {
     customMaxPh: '自定义，如 300k / 1.5M / 128000',
     policyCustomMaxPh: '自定义，如 300k / 1.5M',
     applyBtn: '应用',
+    applySessionBtn: '仅当前',
+    applyGlobalBtn: '设为全局',
+    globalDefaultLbl: '全局默认:',
+    curShortLbl: '当前',
+    globalShortLbl: '全局',
+    policyCapIsoHint: '当前会话使用独立上限',
     fitModelLimit: '适配模型上限',
     markL1Tip: 'L1 观测归档',
     markL2Tip: 'L2 滚动归档',
@@ -251,6 +257,12 @@ const I18N_DOM = {
     customMaxPh: 'Custom, e.g. 300k / 1.5M / 128000',
     policyCustomMaxPh: 'Custom, e.g. 300k / 1.5M',
     applyBtn: 'Apply',
+    applySessionBtn: 'This Chat',
+    applyGlobalBtn: 'Set Global',
+    globalDefaultLbl: 'Global:',
+    curShortLbl: 'Current',
+    globalShortLbl: 'Global',
+    policyCapIsoHint: 'This chat uses an isolated cap',
     fitModelLimit: 'Fit Model Limit',
     markL1Tip: 'L1 Archive Watch',
     markL2Tip: 'L2 Rolling Archive',
@@ -676,17 +688,57 @@ function render(data) {
   const dict = t();
   const cfg = data.config || {};
   const maxTokens = data.maxTokens || cfg.maxTokens || 200000;
+  const globalMaxTokens = data.globalMaxTokens || 256000;
+  const hasCapIso = data.hasSessionCapOverride !== undefined
+    ? Boolean(data.hasSessionCapOverride)
+    : maxTokens !== globalMaxTokens;
+  const overrideKeys = Array.isArray(data.sessionOverrideKeys) ? data.sessionOverrideKeys : [];
   if (el('chkScopeSession')) el('chkScopeSession').checked = cfg.scopeToSession !== false;
   if (el('scopeBadge')) {
     const isIso = Boolean(data.hasSessionOverride);
-    el('scopeBadge').textContent = isIso ? dict.scopeIsolated : dict.scopeGlobal;
+    el('scopeBadge').textContent = isIso
+      ? `${dict.scopeIsolated}${overrideKeys.length > 0 ? ` (${overrideKeys.length})` : ''}`
+      : dict.scopeGlobal;
     el('scopeBadge').classList.toggle('isolated', isIso);
+    el('scopeBadge').title = isIso
+      ? tr(
+          `当前会话已独立覆写：${overrideKeys.join('、')}（全局默认上限为 ${fmtCap(globalMaxTokens)}）`,
+          `Session overrides: ${overrideKeys.join(', ')} (Global cap: ${fmtCap(globalMaxTokens)})`
+        )
+      : tr(
+          `当前会话跟随全局默认配置（全局上限 ${fmtCap(globalMaxTokens)}）`,
+          `Following global defaults (Global cap: ${fmtCap(globalMaxTokens)})`
+        );
   }
   if (el('resetSessionBtn')) {
     el('resetSessionBtn').classList.toggle('hidden', !data.hasSessionOverride);
+    el('resetSessionBtn').title = tr(
+      `将当前会话的上限与全部策略滑块还原为全局默认（上限 ${fmtCap(globalMaxTokens)}）`,
+      `Reset cap and all policy sliders for this chat to global defaults (cap ${fmtCap(globalMaxTokens)})`
+    );
   }
   el('maxCycleBtn').textContent = fmtCap(maxTokens);
   if (el('policyCapVal')) el('policyCapVal').textContent = fmtCap(maxTokens);
+  if (el('policyGlobalCapVal')) el('policyGlobalCapVal').textContent = fmtCap(globalMaxTokens);
+  if (el('capGlobalVal')) el('capGlobalVal').textContent = fmtCap(globalMaxTokens);
+  if (el('capSyncTag')) {
+    el('capSyncTag').textContent = hasCapIso ? tr('· 当前独立', '· Isolated') : tr('· 已同步', '· Synced');
+    el('capSyncTag').classList.toggle('isolated', hasCapIso);
+  }
+  if (el('promoteCurrentCapBtn')) {
+    el('promoteCurrentCapBtn').textContent = tr(`将 ${fmtCap(maxTokens)} 设为全局`, `Set ${fmtCap(maxTokens)} Global`);
+    el('promoteCurrentCapBtn').classList.toggle('hidden', !hasCapIso);
+  }
+  if (el('resetCapBtn')) {
+    el('resetCapBtn').textContent = tr(`恢复全局 (${fmtCap(globalMaxTokens)})`, `Reset (${fmtCap(globalMaxTokens)})`);
+    el('resetCapBtn').classList.toggle('hidden', !hasCapIso);
+  }
+  if (el('policyResetCapBtn')) {
+    el('policyResetCapBtn').textContent = tr(`恢复全局上限 (${fmtCap(globalMaxTokens)})`, `Reset Cap (${fmtCap(globalMaxTokens)})`);
+  }
+  if (el('policyCapResetRow')) {
+    el('policyCapResetRow').classList.toggle('hidden', !hasCapIso);
+  }
   document.querySelectorAll('.preset-max-btn').forEach((btn) => {
     btn.classList.toggle('active', Number(btn.dataset.max) === maxTokens);
   });
@@ -1308,6 +1360,29 @@ async function updateConfig(patch, explicitScope = '') {
   }
 }
 
+async function doResetSessionCap() {
+  const cid = getBoundCid() || currentState?.conversationId || '';
+  if (!cid) return;
+  mutationSeq++;
+  try {
+    const res = await apiFetch('/api/config/reset-cap', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ conversationId: cid }),
+    });
+    const out = await res.json();
+    if (out.ok) {
+      const gCap = fmtCap(out.globalMaxTokens || 256000);
+      setHint(tr(`✓ 当前会话上限已恢复为全局默认 (${gCap})`, `✓ Session cap restored to global default (${gCap})`), 'ok', 2500);
+      await poll();
+    } else {
+      setHint(out.error || tr('恢复全局上限失败', 'Failed to reset cap'), 'err', 3000);
+    }
+  } catch {
+    setHint(tr('恢复全局上限失败', 'Failed to reset cap'), 'err', 3000);
+  }
+}
+
 async function doResetSessionConfig() {
   const cid = getBoundCid() || currentState?.conversationId || '';
   if (!cid) return;
@@ -1554,13 +1629,17 @@ el('maxCycleBtn').onclick = () => {
   const cur = currentState?.maxTokens || 200000;
   const idx = MAX_TIERS.indexOf(cur);
   const next = idx >= 0 ? MAX_TIERS[(idx + 1) % MAX_TIERS.length] : MAX_TIERS[0];
-  updateConfig({ maxTokens: next });
+  updateConfig({ maxTokens: next }, 'session');
 };
 
-function applyCustomMaxFromInput(inputEl, closeBar = false) {
-  const parsed = parseCustomCeiling(inputEl?.value);
+function applyCustomMaxFromInput(inputEl, closeBar = false, scope = 'session', allowEmptyPromote = false) {
+  const raw = String(inputEl?.value || '').trim();
+  let parsed = raw ? parseCustomCeiling(raw) : null;
+  if (!raw && allowEmptyPromote) {
+    parsed = currentState?.maxTokens || 200000;
+  }
   if (!parsed) {
-    setHint(tr('请输入有效上限，例如 200k、500k、1M、320000（范围 10K~10M）', 'Enter a valid ceiling, e.g. 200k, 500k, 1M (range 10K–10M)'), 'err', 3500);
+    setHint(tr('请输入有效上限，例如 200k、256k、500k、1M（范围 10K~10M）', 'Enter a valid ceiling, e.g. 200k, 256k, 500k, 1M (range 10K–10M)'), 'err', 3500);
     return;
   }
   if (inputEl) inputEl.value = '';
@@ -1568,7 +1647,7 @@ function applyCustomMaxFromInput(inputEl, closeBar = false) {
     el('customMaxBar').classList.add('hidden');
     el('maxCustomToggleBtn').classList.remove('active');
   }
-  updateConfig({ maxTokens: parsed });
+  updateConfig({ maxTokens: parsed }, scope);
 }
 
 el('maxCustomToggleBtn').onclick = () => {
@@ -1580,24 +1659,37 @@ el('maxCustomToggleBtn').onclick = () => {
 
 document.querySelectorAll('.preset-max-btn').forEach((btn) => {
   btn.onclick = () => {
-    el('customMaxBar').classList.add('hidden');
-    el('maxCustomToggleBtn').classList.remove('active');
-    updateConfig({ maxTokens: Number(btn.dataset.max) });
+    updateConfig({ maxTokens: Number(btn.dataset.max) }, 'session');
   };
 });
 
-el('customMaxApplyBtn').onclick = () => applyCustomMaxFromInput(el('customMaxInput'), true);
+el('customMaxApplyBtn').onclick = () => applyCustomMaxFromInput(el('customMaxInput'), false, 'session');
+if (el('customMaxGlobalBtn')) {
+  el('customMaxGlobalBtn').onclick = () => applyCustomMaxFromInput(el('customMaxInput'), false, 'global', true);
+}
+if (el('promoteCurrentCapBtn')) {
+  el('promoteCurrentCapBtn').onclick = () => {
+    const cur = currentState?.maxTokens || 200000;
+    updateConfig({ maxTokens: cur }, 'global');
+  };
+}
+if (el('resetCapBtn')) el('resetCapBtn').onclick = doResetSessionCap;
+if (el('policyResetCapBtn')) el('policyResetCapBtn').onclick = doResetSessionCap;
+
 el('customMaxInput').addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') applyCustomMaxFromInput(el('customMaxInput'), true);
+  if (e.key === 'Enter') applyCustomMaxFromInput(el('customMaxInput'), false, 'session');
   if (e.key === 'Escape') {
     el('customMaxBar').classList.add('hidden');
     el('maxCustomToggleBtn').classList.remove('active');
   }
 });
 
-el('policyCustomMaxApplyBtn').onclick = () => applyCustomMaxFromInput(el('policyCustomMaxInput'), false);
+el('policyCustomMaxApplyBtn').onclick = () => applyCustomMaxFromInput(el('policyCustomMaxInput'), false, 'session');
+if (el('policyCustomMaxGlobalBtn')) {
+  el('policyCustomMaxGlobalBtn').onclick = () => applyCustomMaxFromInput(el('policyCustomMaxInput'), false, 'global', true);
+}
 el('policyCustomMaxInput').addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') applyCustomMaxFromInput(el('policyCustomMaxInput'), false);
+  if (e.key === 'Enter') applyCustomMaxFromInput(el('policyCustomMaxInput'), false, 'session');
 });
 
 el('handoffBtn').onclick = doHandoff;

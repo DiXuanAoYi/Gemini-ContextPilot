@@ -1,7 +1,7 @@
 {
   "name": "context-pilot",
   "displayName": "ContextPilot",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "description": "上下文水位监控、L0–L3 分层压缩与无损交接 — Zero-dependency context watermark monitor, L0-L3 tiered shield & archive, A/B benchmark, and clean handoff plugin for Google Antigravity.",
   "author": "DiXuanAoYi",
   "logo": "assets/logo.svg",

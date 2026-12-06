@@ -3,6 +3,8 @@ import { atomicWriteJson } from './atomic-fs.mjs';
 import { getConfigPath, getSessionConfigPath } from './paths.mjs';
 
 export const PRESET_MAX_TOKENS = [200000, 500000, 1000000];
+export const DEFAULT_GLOBAL_MAX_TOKENS = 256000;          // 256K global default baseline
+export const DEFAULT_INITIAL_SESSION_MAX_TOKENS = 200000; // 200K initial per-session golden ceiling
 export const MIN_MAX_TOKENS = 10000;      // 10K
 export const MAX_MAX_TOKENS = 10000000;   // 10M
 
@@ -90,7 +92,8 @@ export const DEFAULT_CONFIG = {
   lang: 'zh',
   currency: 'CNY',         // Display currency for session cost & cache savings ('CNY' | 'USD')
   scopeToSession: true,    // Default ON: edits apply ONLY to the current conversation (isolated context env)
-  maxTokens: 200000,       // Default 200K pricing cliff ceiling; presets: 200K / 500K / 1M + custom
+  maxTokens: DEFAULT_GLOBAL_MAX_TOKENS, // Default 256K global baseline; initial per-session ceiling starts at 200K
+  useInitialSessionCap: true, // On first use (until global maxTokens is customized), untouched sessions start at 200K
   warnPercent: 80,
   autoSilent: true,        // User preference #2: full-auto silent L1/L2/L3 execution
   phase: 'coding',
@@ -114,7 +117,7 @@ export const DEFAULT_CONFIG = {
   benchmarkRole: 'off',    // 'off' | 'baseline' (pure-observation bypass) | 'shielded' (A/B experimental)
 };
 
-const GLOBAL_ONLY_KEYS = new Set(['lang', 'currency', 'scopeToSession']);
+const GLOBAL_ONLY_KEYS = new Set(['lang', 'currency', 'scopeToSession', 'useInitialSessionCap']);
 const ALLOWED_CONFIG_KEYS = new Set(Object.keys(DEFAULT_CONFIG));
 
 function clamp(v, min, max, fallback) {
@@ -152,6 +155,7 @@ function normalizeConfig(raw) {
   if (merged.lang !== 'zh' && merged.lang !== 'en') merged.lang = 'zh';
   merged.currency = merged.currency === 'USD' ? 'USD' : 'CNY';
   merged.scopeToSession = merged.scopeToSession !== false;
+  merged.useInitialSessionCap = merged.useInitialSessionCap !== false;
   merged.l0MinBytes = clamp(merged.l0MinBytes, 500, 65536, DEFAULT_CONFIG.l0MinBytes);
   merged.readShield = merged.readShield !== false;
   merged.readShieldMaxLines = Math.round(clamp(merged.readShieldMaxLines, 50, 5000, DEFAULT_CONFIG.readShieldMaxLines));
@@ -168,22 +172,65 @@ function normalizeConfig(raw) {
   return merged;
 }
 
-export function loadSessionOverride(conversationId = '') {
+function readSessionOverrideRaw(conversationId = '') {
   const p = getSessionConfigPath(conversationId);
   if (!p) return {};
-  const raw = pickAllowedKeys(readJsonSafe(p));
+  return readJsonSafe(p);
+}
+
+export function loadGlobalConfig() {
+  return normalizeConfig(readJsonSafe(getConfigPath()));
+}
+
+export function loadSessionOverride(conversationId = '') {
+  const raw = pickAllowedKeys(readSessionOverrideRaw(conversationId));
   for (const k of GLOBAL_ONLY_KEYS) delete raw[k];
   return raw;
 }
 
+function shouldUseInitialSessionCap(globalCfg, sessionRaw) {
+  return (
+    globalCfg.scopeToSession !== false &&
+    globalCfg.useInitialSessionCap !== false &&
+    sessionRaw.maxTokens === undefined &&
+    sessionRaw.followGlobalMaxTokens !== true &&
+    DEFAULT_INITIAL_SESSION_MAX_TOKENS !== globalCfg.maxTokens
+  );
+}
+
+export function getSessionOverrideKeys(conversationId = '') {
+  if (!conversationId) return [];
+  const globalCfg = loadGlobalConfig();
+  const raw = readSessionOverrideRaw(conversationId);
+  const visible = loadSessionOverride(conversationId);
+  const keys = new Set(Object.keys(visible));
+  if (shouldUseInitialSessionCap(globalCfg, raw)) {
+    keys.add('maxTokens');
+  }
+  return [...keys];
+}
+
 export function hasSessionOverride(conversationId = '') {
-  return Object.keys(loadSessionOverride(conversationId)).length > 0;
+  return getSessionOverrideKeys(conversationId).length > 0;
+}
+
+export function hasSessionCapOverride(conversationId = '') {
+  if (!conversationId) return false;
+  const globalCfg = loadGlobalConfig();
+  const effCfg = loadConfig(conversationId);
+  return effCfg.maxTokens !== globalCfg.maxTokens;
 }
 
 export function loadConfig(conversationId = '') {
-  const globalRaw = readJsonSafe(getConfigPath());
-  const sessionRaw = conversationId ? loadSessionOverride(conversationId) : {};
-  return normalizeConfig({ ...globalRaw, ...sessionRaw });
+  const globalCfg = loadGlobalConfig();
+  if (!conversationId) return globalCfg;
+  const raw = readSessionOverrideRaw(conversationId);
+  const sessionVisible = loadSessionOverride(conversationId);
+  const merged = { ...globalCfg, ...sessionVisible };
+  if (shouldUseInitialSessionCap(globalCfg, raw)) {
+    merged.maxTokens = DEFAULT_INITIAL_SESSION_MAX_TOKENS;
+  }
+  return normalizeConfig(merged);
 }
 
 function applyPatchFields(target, patch, fallbackMaxTokens) {
@@ -230,16 +277,39 @@ export function saveConfig(patch = {}, { conversationId = '', scope = '' } = {})
         : (sessionPath && globalCur.scopeToSession ? 'session' : 'global');
 
     if (effectiveScope === 'session' && sessionPath) {
+      const rawOverride = readSessionOverrideRaw(conversationId);
       const curOverride = loadSessionOverride(conversationId);
       const nextOverride = applyPatchFields(curOverride, policyPatch, loadConfig(conversationId).maxTokens);
       for (const k of GLOBAL_ONLY_KEYS) delete nextOverride[k];
-      atomicWriteJson(sessionPath, nextOverride);
+      if (rawOverride.followGlobalMaxTokens === true && policyPatch.maxTokens === undefined) {
+        nextOverride.followGlobalMaxTokens = true;
+      }
+      if (policyPatch.maxTokens !== undefined) {
+        if (nextOverride.maxTokens === globalCur.maxTokens) {
+          delete nextOverride.maxTokens;
+          if (globalCur.useInitialSessionCap !== false) {
+            nextOverride.followGlobalMaxTokens = true;
+          }
+        } else {
+          delete nextOverride.followGlobalMaxTokens;
+        }
+      }
+      if (Object.keys(nextOverride).length === 0) {
+        try { rmSync(sessionPath, { force: true }); } catch {}
+      } else {
+        atomicWriteJson(sessionPath, nextOverride);
+      }
     } else {
-      const nextGlobal = normalizeConfig(applyPatchFields(globalCur, policyPatch, globalCur.maxTokens));
+      const globalPolicyPatch = { ...policyPatch };
+      if (policyPatch.maxTokens !== undefined) {
+        globalPolicyPatch.useInitialSessionCap = false;
+      }
+      const nextGlobal = normalizeConfig(applyPatchFields(globalCur, globalPolicyPatch, globalCur.maxTokens));
       atomicWriteJson(globalPath, nextGlobal);
 
       // When saving globally from a session that had overrides on these same keys, clear those keys so global change takes effect immediately
       if (sessionPath && existsSync(sessionPath)) {
+        const rawOverride = readSessionOverrideRaw(conversationId);
         const curOverride = loadSessionOverride(conversationId);
         const clearKeys = new Set(Object.keys(policyPatch));
         if (policyPatch.phase && PHASE_PRESETS[policyPatch.phase]) {
@@ -249,6 +319,9 @@ export function saveConfig(patch = {}, { conversationId = '', scope = '' } = {})
           clearKeys.add('keepRecentTurns');
         }
         for (const k of clearKeys) delete curOverride[k];
+        if (rawOverride.followGlobalMaxTokens === true && nextGlobal.useInitialSessionCap !== false) {
+          curOverride.followGlobalMaxTokens = true;
+        }
         if (Object.keys(curOverride).length === 0) {
           try { rmSync(sessionPath, { force: true }); } catch {}
         } else {
@@ -261,10 +334,32 @@ export function saveConfig(patch = {}, { conversationId = '', scope = '' } = {})
   return loadConfig(conversationId);
 }
 
+export function resetSessionCap(conversationId = '') {
+  const sessionPath = getSessionConfigPath(conversationId);
+  if (!sessionPath) return loadConfig(conversationId);
+  const globalCfg = loadGlobalConfig();
+  const curOverride = loadSessionOverride(conversationId);
+  delete curOverride.maxTokens;
+  if (globalCfg.useInitialSessionCap !== false && globalCfg.scopeToSession !== false) {
+    curOverride.followGlobalMaxTokens = true;
+  }
+  if (Object.keys(curOverride).length === 0) {
+    try { rmSync(sessionPath, { force: true }); } catch {}
+  } else {
+    atomicWriteJson(sessionPath, curOverride);
+  }
+  return loadConfig(conversationId);
+}
+
 export function resetSessionConfig(conversationId = '') {
   const sessionPath = getSessionConfigPath(conversationId);
-  if (sessionPath && existsSync(sessionPath)) {
-    try { rmSync(sessionPath, { force: true }); } catch {}
+  if (sessionPath) {
+    const globalCfg = loadGlobalConfig();
+    if (globalCfg.useInitialSessionCap !== false && globalCfg.scopeToSession !== false) {
+      atomicWriteJson(sessionPath, { followGlobalMaxTokens: true });
+    } else if (existsSync(sessionPath)) {
+      try { rmSync(sessionPath, { force: true }); } catch {}
+    }
   }
   return loadConfig(conversationId);
 }
@@ -273,7 +368,11 @@ export function inheritSessionConfig(fromCid = '', toCid = '') {
   const srcPath = getSessionConfigPath(fromCid);
   const dstPath = getSessionConfigPath(toCid);
   if (!srcPath || !dstPath || srcPath === dstPath) return false;
+  const rawOverride = readSessionOverrideRaw(fromCid);
   const srcOverride = loadSessionOverride(fromCid);
+  if (rawOverride.followGlobalMaxTokens === true) {
+    srcOverride.followGlobalMaxTokens = true;
+  }
   if (Object.keys(srcOverride).length === 0) return false;
   atomicWriteJson(dstPath, srcOverride);
   return true;
