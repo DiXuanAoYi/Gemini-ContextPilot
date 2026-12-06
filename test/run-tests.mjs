@@ -992,8 +992,9 @@ await test('L0 & L3 hardening: expanded shields, JSON summary, path-normalized d
   const body = Array.from({ length: 320 }, (_, i) => `const v${i} = ${i};`).join('\n');
   writeFileSync(f, body, 'utf-8');
   const sha = createHash('sha256').update(Buffer.from(body, 'utf-8')).digest('hex');
-  recordFileRead('conv-l0-hard', f.toLowerCase(), sha, Buffer.byteLength(body), 1);
-  // Query with original mixed-case path (simulating Windows mismatch between PostToolUse & PreToolUse)
+  const variantPath = process.platform === 'win32' ? f.toLowerCase() : `${TMP_ROOT}/./CaseMixedFile.js`;
+  recordFileRead('conv-l0-hard', variantPath, sha, Buffer.byteLength(body), 1);
+  // Query with original canonical path (verifies case-insensitive dedup on Windows & normalized path on POSIX)
   const hitFull = planDuplicateReadShield('conv-l0-hard', { Path: f });
   assert.ok(hitFull);
   assert.deepEqual(hitFull.overwrite, { StartLine: 1, EndLine: 30 });
