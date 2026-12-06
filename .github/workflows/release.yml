@@ -15,25 +15,21 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
       - name: Verify tag matches package.json & plugin.json
-        shell: bash
         run: |
-          TAG_VER="${GITHUB_REF_NAME#v}"
           node -e "
             const fs = require('node:fs');
             const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
             const plugin = JSON.parse(fs.readFileSync('plugin.json', 'utf8'));
-            const tag = process.env.TAG_VER;
+            const tag = (process.env.GITHUB_REF_NAME || '').replace(/^v/i, '');
             if (pkg.version !== tag || plugin.version !== tag) {
               throw new Error('Tag ' + tag + ' does not match package.json (' + pkg.version + ') or plugin.json (' + plugin.version + ')');
             }
           "
-        env:
-          TAG_VER: ${{ github.ref_name }}
       - name: Run test suite
         run: npm test
 
@@ -42,12 +38,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '22'
 
@@ -62,17 +58,14 @@ jobs:
 
       - name: Extract changelog notes
         run: |
-          TAG_VER="${GITHUB_REF_NAME#v}"
           node -e "
             const fs = require('node:fs');
             const md = fs.readFileSync('CHANGELOG.md', 'utf8');
-            const ver = process.env.TAG_VER.replace(/[.*+?^$()|[\]\\]/g, '\\$&');
+            const ver = (process.env.GITHUB_REF_NAME || '').replace(/^v/i, '').replace(/[.*+?^$()|[\]\\]/g, '\\$&');
             const re = new RegExp('## ' + ver + '\\r?\\n([\\s\\S]*?)(?=\\r?\\n## |$)');
             const m = md.match(re);
-            fs.writeFileSync('dist/RELEASE_NOTES.md', m ? m[1].trim() : 'Release ' + process.env.GITHUB_REF_NAME);
+            fs.writeFileSync('dist/RELEASE_NOTES.md', m ? m[1].trim() : 'Release ' + (process.env.GITHUB_REF_NAME || ''));
           "
-        env:
-          TAG_VER: ${{ github.ref_name }}
 
       - name: Create GitHub Release with Assets
         env:
