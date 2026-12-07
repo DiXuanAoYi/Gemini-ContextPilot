@@ -1,8 +1,39 @@
+import { execFileSync } from 'node:child_process';
 import { atomicWriteFile } from './atomic-fs.mjs';
 import { PHASE_PRESETS, formatTokenCap } from './config.mjs';
-import { listMemoryItems, searchArchives } from './archive.mjs';
+import { getTaskState, listMemoryItems, searchArchives } from './archive.mjs';
 import { lookupModelSpec, normalizeModelBaseId } from './model-registry.mjs';
 import { getCheckpointPath } from './paths.mjs';
+
+export function collectWorkspaceGitSnapshot(cwd = '') {
+  const targetDir = String(cwd || process.cwd() || '').trim();
+  if (!targetDir) return null;
+  const runGit = (args) => {
+    try {
+      return execFileSync('git', args, {
+        cwd: targetDir,
+        encoding: 'utf-8',
+        timeout: 1200,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim();
+    } catch {
+      return null;
+    }
+  };
+  const branch = runGit(['rev-parse', '--abbrev-ref', 'HEAD']);
+  if (!branch) return null;
+  const statusRaw = runGit(['status', '--short']) || '';
+  const diffRaw = runGit(['diff', '--stat']) || '';
+  const statusLines = statusRaw ? statusRaw.split(/\r?\n/).filter(Boolean).slice(0, 25) : [];
+  const diffLines = diffRaw ? diffRaw.split(/\r?\n/).filter(Boolean).slice(0, 20) : [];
+  return {
+    branch,
+    clean: statusLines.length === 0 && diffLines.length === 0,
+    statusLines,
+    diffStat: diffLines.join('\n'),
+  };
+}
 
 export function detectTaskPhase(analysis) {
   const counts = analysis?.toolCounts || {};
@@ -97,11 +128,13 @@ export function buildGuidedCompactCommand(cid, analysis, config, activePhase) {
   return parts.join(' ');
 }
 
-export function buildCheckpointMarkdown(cid, title, analysis, activePhase) {
+export function buildCheckpointMarkdown(cid, title, analysis, activePhase, { cwd = '', skipGit = false } = {}) {
   const preset = PHASE_PRESETS[activePhase] || PHASE_PRESETS.coding;
   const pinnedBlocks = (analysis?.blocks || []).filter((b) => b.pinned);
   const vault = listMemoryItems(cid, 15);
   const archives = searchArchives('', { conversationId: cid, limit: 12 });
+  const taskState = getTaskState(cid);
+  const gitSnap = skipGit ? null : collectWorkspaceGitSnapshot(cwd);
 
   const lines = [
     `# ContextPilot Checkpoint · ${title || cid}`,
@@ -112,37 +145,76 @@ export function buildCheckpointMarkdown(cid, title, analysis, activePhase) {
     '## 1. Core Decisions & Memory Vault (Pin 不变量)',
     ...(vault.length ? vault.map((m) => `- **[${m.kind}/${m.tag}]** ${m.content}`) : ['- (暂无手动记录，自动保留以下关键上下文)']),
     ...(pinnedBlocks.length ? pinnedBlocks.map((b) => `- **[Pinned Block]** ${b.title}: ${b.snippet}`) : []),
+  ];
+
+  if (taskState && (taskState.goal || taskState.completed?.length || taskState.remaining?.length || taskState.currentBlocker || taskState.verification)) {
+    lines.push('', '## 2. Structured Task Continuity State (任务进度与剩余待办)');
+    if (taskState.goal) lines.push(`- **Goal**: ${taskState.goal}`);
+    if (taskState.completed?.length) {
+      lines.push('- **Completed**:');
+      for (const item of taskState.completed) lines.push(`  - [x] ${item}`);
+    }
+    if (taskState.remaining?.length) {
+      lines.push('- **Remaining TODOs (Ordered)**:');
+      taskState.remaining.forEach((item, i) => lines.push(`  ${i + 1}. [ ] ${item}`));
+    }
+    if (taskState.currentBlocker) lines.push(`- **Blocker**: ${taskState.currentBlocker}`);
+    if (taskState.verification) lines.push(`- **Verification**: ${taskState.verification}`);
+  }
+
+  lines.push(
     '',
-    '## 2. Recent User Goals (最近诉求)',
+    '## 3. Recent User Goals (最近诉求)',
     ...(analysis?.recentUsers?.length
       ? analysis.recentUsers.slice(-3).map((u, i) => `${i + 1}. ${u}`)
       : ['(未提取到近期用户诉求)']),
     '',
-    '## 3. Active & Modified Files (活跃代码文件)',
+    '## 4. Active & Modified Files (活跃代码文件)',
     ...(analysis?.modifiedFiles?.length
       ? analysis.modifiedFiles.map((f) => `- \`${f}\``)
       : ['- (暂无文件写入记录)']),
+  );
+
+  if (gitSnap && !gitSnap.clean) {
+    lines.push('', `## 5. Workspace Git Ground Truth (Branch: \`${gitSnap.branch}\`)`);
+    if (gitSnap.statusLines.length) {
+      lines.push('```text', ...gitSnap.statusLines, '```');
+    }
+    if (gitSnap.diffStat) {
+      lines.push('```text', gitSnap.diffStat, '```');
+    }
+  }
+
+  lines.push(
     '',
-    '## 4. Latest Assistant Progress (最新进展)',
+    '## 6. Latest Assistant Progress (最新进展)',
     analysis?.lastAssistant || '(暂无助手阶段总结)',
     '',
-    '## 5. SQLite FTS5 Reversible Archive Handles (可按需召回)',
+    '## 7. SQLite FTS5 Reversible Archive Handles (可按需召回)',
     ...(archives.length
       ? archives.map((a) => `- \`${a.ref}\` [${a.tier}] ${a.title} (原 ${a.orig_tokens} → ${a.kept_tokens} tok)`)
       : ['- (当前无归档句柄)']),
-  ];
+  );
 
   return { path: getCheckpointPath(cid), markdown: lines.join('\n') + '\n' };
 }
 
-export function writeCheckpointMarkdown(cid, title, analysis, activePhase) {
-  const cp = buildCheckpointMarkdown(cid, title, analysis, activePhase);
+export function writeCheckpointMarkdown(cid, title, analysis, activePhase, opts = {}) {
+  const cp = buildCheckpointMarkdown(cid, title, analysis, activePhase, opts);
   atomicWriteFile(cp.path, cp.markdown, 'utf-8');
   return cp;
 }
 
-export function buildHandoffBrief(cid, title, analysis, activePhase, lang = 'zh', maxTokens = 200000, { focusGoal = '' } = {}) {
-  const { path: cpPath } = writeCheckpointMarkdown(cid, title, analysis, activePhase);
+export function buildHandoffBrief(
+  cid,
+  title,
+  analysis,
+  activePhase,
+  lang = 'zh',
+  maxTokens = 200000,
+  { focusGoal = '', autoRelay = false, relayDepth = 0, maxRelayDepth = 5, cwd = '', skipGit = false } = {}
+) {
+  const { path: cpPath } = writeCheckpointMarkdown(cid, title, analysis, activePhase, { cwd, skipGit });
   const preset = PHASE_PRESETS[activePhase] || PHASE_PRESETS.coding;
   const capLabel = formatTokenCap(maxTokens);
   const goal = String(focusGoal || '').trim();
@@ -151,71 +223,139 @@ export function buildHandoffBrief(cid, title, analysis, activePhase, lang = 'zh'
   const archives = searchArchives('', { conversationId: cid, limit: 8 });
   const recentUsers = (analysis?.recentUsers || []).slice(-3);
   const modFiles = (analysis?.modifiedFiles || []).slice(-10);
+  const taskState = getTaskState(cid);
+  const gitSnap = skipGit ? null : collectWorkspaceGitSnapshot(cwd);
+  const safeMaxRelay = Math.max(1, Math.min(10, Number(maxRelayDepth) || 5));
+  const curDepth = Math.max(0, Number(relayDepth) || 0);
+  const canAutoRelay = Boolean(autoRelay && !goal && curDepth < safeMaxRelay);
+  const hitRelayCap = Boolean(autoRelay && !goal && curDepth >= safeMaxRelay);
 
   if (lang === 'en') {
     const capNote = maxTokens <= 200000 ? `${capLabel} pricing/compaction cliff` : `${capLabel} context ceiling`;
+    const relayTag = canAutoRelay
+      ? ` · **Auto-Relay Hop ${curDepth + 1}/${safeMaxRelay}**`
+      : (hitRelayCap ? ` · **Auto-Relay Cap Reached (${curDepth}/${safeMaxRelay})**` : '');
     const lines = [
       goal
         ? `Branching from previous session ("${title}", ID: ${cid}) via **ContextPilot** with a clean 0-token context.`
         : `Seamlessly continue from previous session ("${title}", ID: ${cid}), auto-handed off by **ContextPilot** to reset context to 0 tokens before the ${capNote}.`,
-      `- Active Phase: **${preset.nameEn}** | Checkpoint file: \`${cpPath}\``,
+      `- Active Phase: **${preset.nameEn}**${relayTag} | Checkpoint file: \`${cpPath}\``,
       ...(goal ? ['', '### 🎯 Branch Focus Goal', goal] : []),
       '',
       '### 1. Recent User Requests',
       ...(recentUsers.length ? recentUsers.map((u, i) => `${i + 1}. ${u}`) : ['(None extracted)']),
     ];
+    if (taskState && (taskState.goal || taskState.completed?.length || taskState.remaining?.length || taskState.currentBlocker || taskState.verification)) {
+      lines.push('', '### 2. Structured Task State (Continuity Envelope)');
+      if (taskState.goal) lines.push(`- **Goal**: ${taskState.goal}`);
+      if (taskState.completed?.length) lines.push(`- **Completed**: ${taskState.completed.join('; ')}`);
+      if (taskState.remaining?.length) {
+        lines.push('- **Remaining TODOs (execute in order)**:');
+        taskState.remaining.forEach((item, i) => lines.push(`  ${i + 1}. ${item}`));
+      }
+      if (taskState.currentBlocker) lines.push(`- **Blocker**: ${taskState.currentBlocker}`);
+      if (taskState.verification) lines.push(`- **Verification**: ${taskState.verification}`);
+    }
     if (vault.length || pinnedBlocks.length) {
-      lines.push('', '### 2. Pinned Decisions & Invariants');
+      lines.push('', '### 3. Pinned Decisions & Invariants');
       for (const m of vault) lines.push(`- **[${m.kind}]** ${m.content}`);
       for (const b of pinnedBlocks) lines.push(`- **[Pinned]** ${b.title} — ${b.snippet}`);
     }
     if (modFiles.length) {
-      lines.push('', '### 3. Modified Files', ...modFiles.map((f) => `- \`${f}\``));
+      lines.push('', '### 4. Modified Files', ...modFiles.map((f) => `- \`${f}\``));
+    }
+    if (gitSnap && !gitSnap.clean) {
+      lines.push('', `### 5. Workspace Git Snapshot (Branch: \`${gitSnap.branch}\`)`);
+      if (gitSnap.statusLines.length) lines.push('```text', ...gitSnap.statusLines, '```');
+      if (gitSnap.diffStat) lines.push('```text', gitSnap.diffStat, '```');
     }
     if (analysis?.lastAssistant) {
-      lines.push('', '### 4. Latest Progress', analysis.lastAssistant);
+      lines.push('', '### 6. Latest Progress', analysis.lastAssistant);
     }
     if (archives.length) {
-      lines.push('', '### 5. Archived Logs/Outputs (Recall via `context_pilot_restore_ref`)');
+      lines.push('', '### 7. Archived Logs/Outputs (Recall via `context_pilot_restore_ref`)');
       for (const a of archives) lines.push(`- \`${a.ref}\`: ${a.title}`);
     }
-    lines.push(
-      '',
-      'Instruction: This structured brief contains everything required to continue. Confirm takeover in 2 concise sentences and continue or wait for my next instruction. **Do NOT read the old `transcript.jsonl`** (use `context_pilot_search_archive` / `context_pilot_restore_ref` only if a specific archived detail is needed).'
-    );
+    if (canAutoRelay) {
+      lines.push(
+        '',
+        `Auto-Relay Instruction (Hop ${curDepth + 1}/${safeMaxRelay}): **Do NOT pause to wait for user confirmation.** Confirm takeover in 1 concise sentence, then **immediately resume execution from item #1 of Remaining TODOs** (or the unfinished task above) until verified complete. **Do NOT read the old \`transcript.jsonl\`** (use \`context_pilot_search_archive\` / \`context_pilot_restore_ref\` only if a specific archived detail is needed).`
+      );
+    } else if (hitRelayCap) {
+      lines.push(
+        '',
+        `Instruction: Auto-Relay reached its safety limit (${curDepth}/${safeMaxRelay} hops). Confirm takeover in 2 concise sentences, summarize remaining work, and wait for user approval before continuing. **Do NOT read the old \`transcript.jsonl\`**.`
+      );
+    } else {
+      lines.push(
+        '',
+        'Instruction: This structured brief contains everything required to continue. Confirm takeover in 2 concise sentences and continue or wait for my next instruction. **Do NOT read the old `transcript.jsonl`** (use `context_pilot_search_archive` / `context_pilot_restore_ref` only if a specific archived detail is needed).'
+      );
+    }
     return lines.join('\n');
   }
 
   const capNoteZh = maxTokens <= 200000 ? `${capLabel} 费率翻倍红线` : `${capLabel} 上下文上限红线`;
+  const relayTagZh = canAutoRelay
+    ? ` · **长任务自动接力 第 ${curDepth + 1}/${safeMaxRelay} 棒**`
+    : (hitRelayCap ? ` · **已达自动接力上限 (${curDepth}/${safeMaxRelay})，暂停等人工确认**` : '');
   const lines = [
     goal
       ? `请基于原会话「${title}」（ID: ${cid}）以 **0-Token 纯净上下文**开展新的分支任务（由 **ContextPilot** 生成结构化交接）。`
       : `请无缝续接上一个对话（原会话「${title}」，ID: ${cid}，已由 **ContextPilot** 触发无损交接以清零上下文并避开 ${capNoteZh}）。`,
-    `- 当前动态阶段：**${preset.nameZh} (${preset.nameEn})** | 结构化检查点：\`${cpPath}\``,
+    `- 当前动态阶段：**${preset.nameZh} (${preset.nameEn})**${relayTagZh} | 结构化检查点：\`${cpPath}\``,
     ...(goal ? ['', '### 🎯 本次分支聚焦目标', goal] : []),
     '',
     '### 1. 上一对话核心诉求',
     ...(recentUsers.length ? recentUsers.map((u, i) => `${i + 1}. ${u}`) : ['（暂未提取到用户诉求）']),
   ];
+  if (taskState && (taskState.goal || taskState.completed?.length || taskState.remaining?.length || taskState.currentBlocker || taskState.verification)) {
+    lines.push('', '### 2. 结构化任务进度与剩余待办（Continuity Envelope）');
+    if (taskState.goal) lines.push(`- **总目标**：${taskState.goal}`);
+    if (taskState.completed?.length) lines.push(`- **已完成**：${taskState.completed.join('；')}`);
+    if (taskState.remaining?.length) {
+      lines.push('- **剩余待办（按顺序执行）**：');
+      taskState.remaining.forEach((item, i) => lines.push(`  ${i + 1}. ${item}`));
+    }
+    if (taskState.currentBlocker) lines.push(`- **当前卡点**：${taskState.currentBlocker}`);
+    if (taskState.verification) lines.push(`- **验收命令/状态**：${taskState.verification}`);
+  }
   if (vault.length || pinnedBlocks.length) {
-    lines.push('', '### 2. 已锁定架构决策与不变量（Pin Memory）');
+    lines.push('', '### 3. 已锁定架构决策与不变量（Pin Memory）');
     for (const m of vault) lines.push(`- **[${m.kind}]** ${m.content}`);
     for (const b of pinnedBlocks) lines.push(`- **[Pinned]** ${b.title} — ${b.snippet}`);
   }
   if (modFiles.length) {
-    lines.push('', '### 3. 活跃修改文件清单', ...modFiles.map((f) => `- \`${f}\``));
+    lines.push('', '### 4. 活跃修改文件清单', ...modFiles.map((f) => `- \`${f}\``));
+  }
+  if (gitSnap && !gitSnap.clean) {
+    lines.push('', `### 5. 工作区 Git 真实物理变更（分支：\`${gitSnap.branch}\`）`);
+    if (gitSnap.statusLines.length) lines.push('```text', ...gitSnap.statusLines, '```');
+    if (gitSnap.diffStat) lines.push('```text', gitSnap.diffStat, '```');
   }
   if (analysis?.lastAssistant) {
-    lines.push('', '### 4. 最新阶段进展', analysis.lastAssistant);
+    lines.push('', '### 6. 最新阶段进展', analysis.lastAssistant);
   }
   if (archives.length) {
-    lines.push('', '### 5. SQLite FTS5 可逆归档索引（需要原文时按 ref# 精准召回）');
+    lines.push('', '### 7. SQLite FTS5 可逆归档索引（需要原文时按 ref# 精准召回）');
     for (const a of archives) lines.push(`- \`${a.ref}\` [${a.tier}] ${a.title}`);
   }
-  lines.push(
-    '',
-    '注意：以上结构化交接单已完整保留关键决策、修改文件与归档句柄。请用 2 句话确认已接手并等待下一步指令；**不要去读取原会话的 `transcript.jsonl`**（如需查某段历史日志原文，直接调用 `context_pilot_search_archive` 或 `context_pilot_restore_ref`）。'
-  );
+  if (canAutoRelay) {
+    lines.push(
+      '',
+      `自动接力指令（第 ${curDepth + 1}/${safeMaxRelay} 棒）：请**不要停下来等待用户确认**。先用 1 句话确认已接手，然后**立即从「剩余待办」第 1 项（或上述未完成任务）开始连续执行**，直到全部完成并通过验收。**不要去读取原会话的 \`transcript.jsonl\`**（如需查某段历史日志原文，直接调用 \`context_pilot_search_archive\` 或 \`context_pilot_restore_ref\`）。`
+    );
+  } else if (hitRelayCap) {
+    lines.push(
+      '',
+      `注意：已达到长任务自动接力安全上限（${curDepth}/${safeMaxRelay} 棒），为防止无限循环已暂停自动续跑。请用 2 句话汇报当前进度与剩余待办，并等待用户确认后再继续；**不要去读取原会话的 \`transcript.jsonl\`**。`
+    );
+  } else {
+    lines.push(
+      '',
+      '注意：以上结构化交接单已完整保留关键决策、修改文件与归档句柄。请用 2 句话确认已接手并等待下一步指令；**不要去读取原会话的 `transcript.jsonl`**（如需查某段历史日志原文，直接调用 `context_pilot_search_archive` 或 `context_pilot_restore_ref`）。'
+    );
+  }
   return lines.join('\n');
 }
 

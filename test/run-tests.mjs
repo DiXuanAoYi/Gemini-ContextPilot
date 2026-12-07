@@ -44,6 +44,9 @@ const {
   recordFileRead,
   claimAutoHandoff,
   inheritSessionMemory,
+  saveTaskState,
+  getTaskState,
+  inheritRelayState,
   pruneArchives,
   deleteMemoryItem,
   getDb,
@@ -88,7 +91,7 @@ await test('Config defaults (256K global / 200K initial session), presets & cust
   assert.equal(globalCfg.maxTokens, 256000);
   assert.equal(globalCfg.autoSilent, true);
   assert.equal(globalCfg.l0Enabled, true);
-  assert.equal(globalCfg.l3Pct, 80);
+  assert.equal(globalCfg.l3Pct, 90);
 
   // First-time untouched session starts at 200K while global baseline is 256K
   const freshSessionCfg = loadConfig('conv-fresh-init');
@@ -107,7 +110,7 @@ await test('Config defaults (256K global / 200K initial session), presets & cust
   // Full session reset restores both cap (256K) and all policy overrides
   const fullResetCfg = resetSessionConfig('conv-fresh-init');
   assert.equal(fullResetCfg.maxTokens, 256000);
-  assert.equal(fullResetCfg.l3Pct, 80);
+  assert.equal(fullResetCfg.l3Pct, 90);
   assert.equal(hasSessionCapOverride('conv-fresh-init'), false);
   assert.equal(hasSessionOverride('conv-fresh-init'), false);
 
@@ -143,7 +146,7 @@ await test('Per-session config isolation, global sync, reset & L3 handoff inheri
 
   const cfgB = loadConfig('conv-iso-B');
   assert.equal(cfgB.maxTokens, 200000);
-  assert.equal(cfgB.l3Pct, 80);
+  assert.equal(cfgB.l3Pct, 90);
   assert.equal(cfgB.autoSilent, true);
   assert.equal(hasSessionOverride('conv-iso-B'), false);
   assert.equal(loadConfig().maxTokens, 200000);
@@ -301,7 +304,7 @@ await test('Transcript telemetry parser, phase detection, 4D scoring & Dry-Run p
   const phase = detectTaskPhase(analysis);
   assert.equal(phase, 'debugging');
 
-  const plan = buildDryRunPlan(analysis.blocks, loadConfig(), 83.2, phase);
+  const plan = buildDryRunPlan(analysis.blocks, loadConfig(), 92.5, phase);
   assert.equal(plan.targetTier, 'L3');
   assert.ok(plan.totalSaved > 0);
 
@@ -571,7 +574,8 @@ await test('MCP stdio server handles initialize, tools/list, and tools/call clea
 
   assert.equal(responses.length, 4);
   assert.equal(responses[0].result.serverInfo.name, 'context-pilot');
-  assert.equal(responses[1].result.tools.length, 7);
+  assert.equal(responses[1].result.tools.length, 8);
+  assert.ok(responses[1].result.tools.some((t) => t.name === 'context_pilot_save_task_state'));
   assert.ok(responses[2].result.content[0].text.includes('JwtRotationError'));
   assert.ok(responses[3].result.content[0].text.includes('"totalTokens": 208000'));
 });
@@ -1197,6 +1201,228 @@ await test('v1.7.0: KV-Cache shatter stop-loss, idle TTL risk & cross-model hand
   assert.equal(resolveHandoffModel('pro'), 'pro');
   assert.equal(resolveHandoffModel('flash'), 'flash');
   assert.equal(resolveHandoffModel('flash_lite'), 'flash_lite');
+});
+
+await test('Safe-Boundary Handoff (Soft Wrap-up -> Stop Hook), Task State & Auto-Relay cap', async () => {
+  const relayCid = 'conv-safe-relay-1';
+  const relayDir = join(TEST_BRAIN_DIR, relayCid, '.system_generated', 'logs');
+  execFileSync(process.execPath, ['-e', `import('node:fs').then(fs => fs.mkdirSync(${JSON.stringify(relayDir)}, { recursive: true }))`]);
+  const relayTp = join(relayDir, 'transcript.jsonl');
+
+  // 166K / 200K = 83% (between soft ceiling 80% and hard breaker 88%)
+  const rows = [
+    JSON.stringify({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Implement multi-step migration</USER_REQUEST>' }),
+    JSON.stringify({ step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-high', input_tokens: 16000, cache_read_tokens: 150000, output_tokens: 400, tool_calls: [{ name: 'edit_file', args: { Path: 'src/migrate.ts' } }] }),
+    JSON.stringify({ step_index: 2, source: 'MODEL', type: 'GENERIC', content: 'Edited src/migrate.ts' }),
+    JSON.stringify({ step_index: 3, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Continue step 2</USER_REQUEST>' }),
+    JSON.stringify({ step_index: 4, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Continue step 3</USER_REQUEST>' }),
+    JSON.stringify({ step_index: 5, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Continue step 4</USER_REQUEST>' }),
+    JSON.stringify({ step_index: 6, source: 'MODEL', type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-high', input_tokens: 16000, cache_read_tokens: 150000, output_tokens: 400, content: 'Step 4 done, moving to step 5.', tool_calls: [] }),
+  ];
+  writeFileSync(relayTp, rows.join('\n') + '\n', 'utf-8');
+
+  // Save structured task state & verify retrieval
+  saveTaskState(relayCid, {
+    goal: 'Complete database schema migration',
+    completed: ['Add v2 tables', 'Migrate user rows'],
+    remaining: ['Run integrity verifier', 'Update API handlers'],
+    verification: 'npm test (pending)',
+  });
+  const ts = getTaskState(relayCid);
+  assert.equal(ts.goal, 'Complete database schema migration');
+  assert.equal(ts.remaining.length, 2);
+
+  // Verify Auto-Relay brief & safety cap fallback
+  const analysis = analyzeTranscript(relayCid, { explicitTranscriptPath: relayTp, totalTokensHint: 166000 });
+  const relayBrief = buildHandoffBrief(relayCid, 'Migration Task', analysis, 'coding', 'zh', 200000, {
+    autoRelay: true,
+    relayDepth: 0,
+    maxRelayDepth: 3,
+    skipGit: true,
+  });
+  assert.ok(relayBrief.includes('Run integrity verifier'));
+  assert.ok(relayBrief.includes('自动接力指令（第 1/3 棒）'));
+  assert.ok(relayBrief.includes('不要停下来等待用户确认'));
+
+  const cappedBrief = buildHandoffBrief(relayCid, 'Migration Task', analysis, 'coding', 'zh', 200000, {
+    autoRelay: true,
+    relayDepth: 3,
+    maxRelayDepth: 3,
+    skipGit: true,
+  });
+  assert.ok(cappedBrief.includes('已达到长任务自动接力安全上限（3/3 棒）'));
+  assert.ok(!cappedBrief.includes('不要停下来等待用户确认'));
+
+  // Test two-stage Soft Wrap-up (PreInvocation) -> Stop Hook Atomic Handoff via mock LS RPC
+  const childLoopbackOk = await new Promise((resolve) => {
+    const probe = createServer((_, res) => res.end('ok'));
+    probe.listen(0, '127.0.0.1', () => {
+      const child = spawn(process.execPath, ['-e', `require('net').connect(${probe.address().port},'127.0.0.1').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))`]);
+      child.on('close', (code) => { probe.close(); resolve(code === 0); });
+    });
+  });
+  if (!childLoopbackOk) {
+    console.log('    (skipped Stop-hook RPC subtest: loopback networking unavailable)');
+    return;
+  }
+
+  let receivedBody = null;
+  const server = createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      receivedBody = JSON.parse(Buffer.concat(chunks).toString('utf-8'));
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ conversation: { id: 'relay-child-cid-777' } }));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+
+  try {
+    saveConfig(
+      { maxTokens: 200000, l3Pct: 80, l3Mode: 'handoff', safeBoundaryHandoff: true, hardBufferPct: 8, autoRelay: true, maxRelayDepth: 3 },
+      { conversationId: relayCid, scope: 'session' }
+    );
+
+    const runScript = (scriptRel, stdinObj) => new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [join(PLUGIN_ROOT, scriptRel)], {
+        env: {
+          ...process.env,
+          ANTIGRAVITY_LS_ADDRESS: `127.0.0.1:${port}`,
+          ANTIGRAVITY_CSRF_TOKEN: 'test-csrf',
+        },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      const chunks = [];
+      child.stdout.on('data', (c) => chunks.push(c));
+      child.on('error', reject);
+      child.on('close', () => resolve(Buffer.concat(chunks).toString('utf-8')));
+      child.stdin.end(JSON.stringify(stdinObj));
+    });
+
+    // Stage 1: PreInvocation at 83% (soft ceiling) must NOT call CreateConversation; must inject Safe Wrap-up!
+    const preOut = JSON.parse((await runScript('hooks/pre-invocation-guard.mjs', {
+      conversationId: relayCid,
+      transcriptPath: relayTp,
+      hookEventName: 'PreInvocation',
+    })).trim());
+    assert.equal(receivedBody, null);
+    assert.ok(preOut.injectSteps?.[0]?.systemMessage?.systemMessage?.includes('[ContextPilot L3 Safe Wrap-up]'));
+    assert.ok(getSessionState(relayCid).l3_wrap_up_at > 0);
+    assert.equal(getSessionState(relayCid).handoff_done, 0);
+
+    // Stage 2: Stop hook fires once old turn is idle -> atomically creates relay-child-cid-777 & inherits relay state!
+    const stopOut = JSON.parse((await runScript('hooks/session-lifecycle.mjs', {
+      conversationId: relayCid,
+      transcriptPath: relayTp,
+      hookEventName: 'Stop',
+    })).trim());
+    assert.equal(stopOut.decision, 'stop');
+    assert.ok(receivedBody && receivedBody.prompt[0].text.includes('自动接力指令（第 1/3 棒）'));
+    assert.ok(receivedBody.prompt[0].text.includes('Run integrity verifier'));
+    assert.equal(getSessionState(relayCid).handoff_done, 1);
+    assert.equal(getSessionState(relayCid).handoff_new_cid, 'relay-child-cid-777');
+    assert.equal(getSessionState('relay-child-cid-777').relay_depth, 1);
+    assert.equal(getTaskState('relay-child-cid-777')?.goal, 'Complete database schema migration');
+    assert.equal(loadConfig('relay-child-cid-777').autoRelay, true);
+  } finally {
+    server.close();
+  }
+});
+
+await test('26. Ascending context ceiling cycle (500K practical cap for 512K host + future auto-expansion)', async () => {
+  const { checkCeilingAgainstModel, DEFAULT_HOST_MAX_TOKENS, DEFAULT_HOST_PRACTICAL_CAP } = await import('../core/model-limits.mjs');
+  const ui = globalThis.ContextPilotUI;
+  assert.equal(DEFAULT_HOST_MAX_TOKENS, 512000);
+  assert.equal(DEFAULT_HOST_PRACTICAL_CAP, 500000);
+
+  // 1) Current Antigravity 512K host limit on a 1M-capable model -> practical cycle cap 500K
+  const hostCapped = checkCeilingAgainstModel(1000000, { modelName: 'gemini-4-neon' });
+  assert.equal(hostCapped.hardLimit, 512000);
+  assert.equal(hostCapped.practicalCycleCap, 500000);
+  assert.equal(hostCapped.source, 'host-cap');
+  assert.equal(hostCapped.hostExpanded, false);
+  assert.equal(hostCapped.exceedsHardLimit, true);
+  assert.equal(hostCapped.recommendedCeiling, 500000);
+
+  // Ascending cycle under 500K practical cap: 256K -> 500K -> 200K, 320K -> 500K -> 200K
+  assert.deepEqual(ui.buildCycleTiers({ modelLimit: hostCapped }), [200000, 500000]);
+  assert.equal(ui.nextMaxTier(256000, { modelLimit: hostCapped }), 500000);
+  assert.equal(ui.nextMaxTier(320000, { modelLimit: hostCapped }), 500000);
+  assert.equal(ui.nextMaxTier(500000, { modelLimit: hostCapped }), 200000);
+  assert.equal(ui.nextMaxTier(200000, { modelLimit: hostCapped }), 500000);
+
+  // 2) Future-proof auto-expansion: when Antigravity raises host limit to 1M (or 1MiB) in runtime telemetry
+  const expanded1M = checkCeilingAgainstModel(1000000, { modelName: 'gemini-4-neon', reportedMaxTokens: 1048576 });
+  assert.equal(expanded1M.source, 'runtime');
+  assert.equal(expanded1M.hostExpanded, true);
+  assert.equal(expanded1M.practicalCycleCap, 1000000);
+  assert.equal(expanded1M.exceedsHardLimit, false);
+  assert.deepEqual(ui.buildCycleTiers({ modelLimit: expanded1M }), [200000, 500000, 1000000]);
+  assert.equal(ui.nextMaxTier(256000, { modelLimit: expanded1M }), 500000);
+  assert.equal(ui.nextMaxTier(500000, { modelLimit: expanded1M }), 1000000);
+  assert.equal(ui.nextMaxTier(1000000, { modelLimit: expanded1M }), 200000);
+
+  // 2M future expansion automatically appends 2M tier
+  const expanded2M = checkCeilingAgainstModel(1000000, { modelName: 'gemini-4-neon', reportedMaxTokens: 2000000 });
+  assert.deepEqual(ui.buildCycleTiers({ modelLimit: expanded2M }), [200000, 500000, 1000000, 2000000]);
+  assert.equal(ui.nextMaxTier(1000000, { modelLimit: expanded2M }), 2000000);
+  assert.equal(ui.nextMaxTier(2000000, { modelLimit: expanded2M }), 200000);
+
+  // 3) Smaller model physical limit (e.g. 400K GPT-5 or 128K model) stays within model limit
+  const gpt5Lim = checkCeilingAgainstModel(256000, { modelName: 'gpt-5' });
+  assert.equal(gpt5Lim.hardLimit, 400000);
+  assert.equal(gpt5Lim.practicalCycleCap, 400000);
+  assert.deepEqual(ui.buildCycleTiers({ modelLimit: gpt5Lim }), [200000, 400000]);
+  assert.equal(ui.nextMaxTier(256000, { modelLimit: gpt5Lim }), 400000);
+  assert.equal(ui.nextMaxTier(400000, { modelLimit: gpt5Lim }), 200000);
+
+  const small128 = checkCeilingAgainstModel(256000, { modelName: 'deepseek-v3' });
+  assert.deepEqual(ui.buildCycleTiers({ modelLimit: small128 }), [128000]);
+  assert.equal(ui.nextMaxTier(256000, { modelLimit: small128 }), 128000);
+});
+
+await test('27. L3 handoff auto-enables autoRelay by default + Usage Guide drawer markup', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const guideCid = 'conv-l3-relay-default-27';
+
+  // Default session starts in 'in-session' mode with l3Pct = 90, maxRelayDepth = 5, autoRelay = false
+  const initCfg = loadConfig(guideCid);
+  assert.equal(initCfg.l3Mode, 'in-session');
+  assert.equal(initCfg.l3Pct, 90);
+  assert.equal(initCfg.maxRelayDepth, 5);
+  assert.equal(initCfg.autoRelay, false);
+
+  // Switching to 'handoff' automatically defaults autoRelay = true
+  saveConfig({ l3Mode: 'handoff' }, { conversationId: guideCid, scope: 'session' });
+  const handoffCfg = loadConfig(guideCid);
+  assert.equal(handoffCfg.l3Mode, 'handoff');
+  assert.equal(handoffCfg.autoRelay, true);
+
+  // User can still explicitly uncheck autoRelay while keeping handoff mode
+  saveConfig({ autoRelay: false }, { conversationId: guideCid, scope: 'session' });
+  const manualOffCfg = loadConfig(guideCid);
+  assert.equal(manualOffCfg.l3Mode, 'handoff');
+  assert.equal(manualOffCfg.autoRelay, false);
+
+  // Verify Theme button is left of Guide button (without ? icon), and Guide is left of EN toggle
+  assert.equal(initCfg.darkTheme, 'obsidian');
+  saveConfig({ darkTheme: 'slate' }, { scope: 'global' });
+  assert.equal(loadConfig(guideCid).darkTheme, 'slate');
+  saveConfig({ darkTheme: 'obsidian' }, { scope: 'global' });
+
+  const html = readFileSync(new URL('../sidecars/context_pilot/index.html', import.meta.url), 'utf-8');
+  const themeIdx = html.indexOf('id="themeToggleBtn"');
+  const helpIdx = html.indexOf('id="helpGuideBtn"');
+  const langIdx = html.indexOf('id="langBtn"');
+  assert.ok(themeIdx > 0 && helpIdx > themeIdx && langIdx > helpIdx, 'themeToggleBtn -> helpGuideBtn -> langBtn order');
+  assert.ok(!html.includes('class="help-q"'), 'Guide button should not have ? prefix');
+  assert.ok(html.includes('id="guideDrawer"'));
+  assert.ok(html.includes('data-gsec="basics"'));
+  assert.ok(html.includes('data-gsec="actions"'));
+  assert.ok(html.includes('data-gsec="l3"'));
 });
 
 closeDb();

@@ -1,18 +1,18 @@
 #!/usr/bin/env node
-import { request as httpRequest } from 'node:http';
-import { request as httpsRequest } from 'node:https';
 import { loadConfig, PHASE_PRESETS, formatTokenCap, inheritSessionConfig } from '../core/config.mjs';
 import {
   getSessionState,
   updateSessionState,
   claimAutoHandoff,
   inheritSessionMemory,
+  inheritRelayState,
   saveArchive,
   setBlockOverride,
   recordEvent,
   recordCompactionHistory,
   closeDb,
 } from '../core/archive.mjs';
+import { createCleanHandoffConversation, hasLsRpcEnv } from '../core/handoff-rpc.mjs';
 import { readTranscriptUsage, analyzeTranscript, queryConversationMeta } from '../core/telemetry.mjs';
 import { consumeReadShieldNotice } from '../core/read-shield.mjs';
 import {
@@ -22,81 +22,12 @@ import {
   buildHandoffBrief,
   buildGuidedCompactCommand,
   resolveHandoffTargetModel,
-  extractConversationId,
 } from '../core/policy-engine.mjs';
 
 async function readStdin() {
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
   return Buffer.concat(chunks).toString('utf-8').trim();
-}
-
-async function createCleanHandoffConversation(prompt, { title, projectId, model = 'pro' }) {
-  const addr = (process.env.ANTIGRAVITY_LS_ADDRESS || '').trim();
-  const csrf = (process.env.ANTIGRAVITY_CSRF_TOKEN || '').trim();
-  if (!addr || !csrf) return { ok: false, error: 'Missing LS address or CSRF token' };
-
-  let host = '';
-  let port = 80;
-  let isHttps = false;
-  try {
-    const parsed = new URL(addr.includes('://') ? addr : `http://${addr}`);
-    isHttps = parsed.protocol === 'https:';
-    host = parsed.hostname;
-    port = Number(parsed.port || (isHttps ? 443 : 80));
-  } catch {
-    return { ok: false, error: 'Invalid LS address' };
-  }
-  if (!host || !port) return { ok: false, error: 'Invalid LS address' };
-
-  const body = {
-    title: title ? `${title} · 续接` : 'ContextPilot Clean Handoff',
-    model: model || 'pro',
-    tags: ['context-pilot-handoff'],
-    prompt: [{ text: prompt }],
-  };
-  if (projectId) body.projectId = projectId;
-  const payloadStr = JSON.stringify(body);
-  const reqFn = isHttps ? httpsRequest : httpRequest;
-
-  return new Promise((resolve) => {
-    const req = reqFn(
-      {
-        hostname: host,
-        port,
-        path: '/product.v1.ConversationService/CreateConversation',
-        method: 'POST',
-        timeout: 6000,
-        headers: {
-          'Content-Type': 'application/json',
-          'Content-Length': Buffer.byteLength(payloadStr),
-          'Connect-Protocol-Version': '1',
-          'x-antigravity-csrf-token': csrf,
-        },
-      },
-      (res) => {
-        const chunks = [];
-        res.on('data', (c) => chunks.push(c));
-        res.on('end', () => {
-          if (res.statusCode < 200 || res.statusCode >= 300) {
-            resolve({ ok: false, error: `HTTP ${res.statusCode}` });
-            return;
-          }
-          try {
-            const json = JSON.parse(Buffer.concat(chunks).toString('utf-8'));
-            const newCid = extractConversationId(json);
-            resolve(newCid ? { ok: true, newConversationId: newCid } : { ok: false, error: 'Empty conversation id' });
-          } catch {
-            resolve({ ok: false, error: 'Invalid JSON response' });
-          }
-        });
-      }
-    );
-    req.on('timeout', () => { req.destroy(); resolve({ ok: false, error: 'Timeout' }); });
-    req.on('error', (err) => resolve({ ok: false, error: err?.message || 'Request failed' }));
-    req.write(payloadStr);
-    req.end();
-  });
 }
 
 async function main() {
@@ -180,6 +111,9 @@ async function main() {
       l3WarnedAt = 0;
       stateResetPatch.l3_warned_at = 0;
     }
+    if ((state.l3_wrap_up_at || 0) > 0 && usedPct < Math.max(40, cfg.l3Pct - stepPct)) {
+      stateResetPatch.l3_wrap_up_at = 0;
+    }
     if (Object.keys(stateResetPatch).length > 0) {
       updateSessionState(cid, stateResetPatch);
     }
@@ -200,14 +134,49 @@ async function main() {
     const title = (meta?.title || '').trim() || `Session #${cid.slice(0, 8)}`;
     const capLabel = formatTokenCap(maxTokens);
 
-    // -------- L3: Full-Auto Silent Clean Handoff (>= l3Pct, atomic single-shot!) --------
+    // -------- L3: Two-Stage Safe-Boundary Handoff (Soft Wrap-up -> Stop Hook / Hard Circuit-Breaker) --------
     if (cfg.l3Enabled && usedPct >= cfg.l3Pct && !usage.compactedPending && !state.handoff_done && (usage.stepIndex || 0) >= 6) {
-      const hasLsRpc = Boolean((process.env.ANTIGRAVITY_LS_ADDRESS || '').trim() && (process.env.ANTIGRAVITY_CSRF_TOKEN || '').trim());
+      const hasLsRpc = hasLsRpcEnv();
+      const hardPct = Math.min(98, cfg.l3Pct + (cfg.hardBufferPct || 8));
+      const hookCwd = String(payload.cwd || '').trim();
 
+      // Stage 1 (Soft Ceiling): gracefully ask model to finish ONLY the current atomic edit, save remaining TODOs,
+      // and end its turn so Stop Hook (or Sidecar when idle) performs a conflict-free atomic handoff.
+      if (cfg.l3Mode === 'handoff' && cfg.safeBoundaryHandoff && usedPct < hardPct) {
+        if (!state.l3_wrap_up_at) {
+          writeCheckpointMarkdown(cid, title, analysis, activePhase, { cwd: hookCwd });
+          updateSessionState(cid, { l3_wrap_up_at: Date.now() });
+          recordEvent(
+            cid,
+            'L3',
+            `软上限 ${Math.round(usedPct)}% 触发安全收尾（硬熔断 ${hardPct}%）：已通知模型完成当前原子步骤并在 Stop 安全边界自动交接`
+          );
+          const relayHint = cfg.autoRelay
+            ? ' Auto-Relay is ON: the fresh 0-token session will automatically continue from your saved remaining TODOs.'
+            : '';
+          injectSteps.push({
+            systemMessage: {
+              systemMessage: `[ContextPilot L3 Safe Wrap-up] Context reached ${Math.round(usedPct)}% (${totalTokens} tokens; soft ceiling ${cfg.l3Pct}%, hard breaker ${hardPct}%). Do NOT start new large steps. Finish ONLY your current atomic edit/check, call context_pilot_save_task_state with your completed items, ordered remaining TODOs, and verification status, then end your turn immediately so ContextPilot can hand off cleanly at the Stop boundary without dual-write conflicts.${relayHint}`,
+              metadata: {
+                user_markdown: `> 🛡️ **ContextPilot 安全边界收尾已启动**（当前水位 **${Math.round(usedPct)}% · ${(totalTokens / 1000).toFixed(1)}K**，硬熔断 **${hardPct}%**）\n> 已通知当前模型完成正在进行的原子步骤并落盘剩余待办，本轮停稳后将在 \`Stop\` 安全边界自动无损交接${cfg.autoRelay ? '并自动接力续跑' : ''}（避免新旧会话双写冲突）。`,
+              },
+            },
+          });
+        }
+        emitOut();
+        return;
+      }
+
+      // Stage 2 (Hard Ceiling Circuit-Breaker or Safe-Boundary disabled): immediately spin up fresh handoff chat
       if (cfg.l3Mode === 'handoff' && hasLsRpc) {
         const retryBlocked = state.l3_rpc_backoff_until && Date.now() < state.l3_rpc_backoff_until;
         if (!retryBlocked && claimAutoHandoff(cid)) {
-          const brief = buildHandoffBrief(cid, title, analysis, activePhase, cfg.lang, maxTokens);
+          const brief = buildHandoffBrief(cid, title, analysis, activePhase, cfg.lang, maxTokens, {
+            autoRelay: cfg.autoRelay,
+            relayDepth: state.relay_depth || 0,
+            maxRelayDepth: cfg.maxRelayDepth || 5,
+            cwd: hookCwd,
+          });
           const projectId = process.env.ANTIGRAVITY_PROJECT_ID || meta?.project_id || '';
           const handoffModel = resolveHandoffTargetModel('same', 'auto', usage.model);
           const created = await createCleanHandoffConversation(brief, { title, projectId, model: handoffModel });
@@ -215,30 +184,34 @@ async function main() {
           if (created.ok && created.newConversationId) {
             inheritSessionConfig(cid, created.newConversationId);
             const migratedMem = inheritSessionMemory(cid, created.newConversationId);
+            const relayMeta = inheritRelayState(cid, created.newConversationId);
             updateSessionState(cid, {
               handoff_done: 1,
               handoff_new_cid: created.newConversationId,
               handoff_at: Date.now(),
+              l3_wrap_up_at: 0,
               l3_rpc_backoff_until: 0,
             });
             const afterTok = Math.round(totalTokens * 0.05);
+            const isHardBreaker = Boolean(cfg.safeBoundaryHandoff && usedPct >= hardPct);
+            const relayNote = cfg.autoRelay ? ` · 自动接力第 ${relayMeta.relayDepth} 棒` : '';
             recordCompactionHistory({
               conversationId: cid,
-              tier: 'L3 Auto-Handoff',
+              tier: isHardBreaker ? 'L3 Hard-Breaker' : 'L3 Auto-Handoff',
               beforeTokens: totalTokens,
               afterTokens: afterTok,
               savedTokens: Math.max(0, totalTokens - afterTok),
-              detail: `触及 ${Math.round(usedPct)}% 水位，已全自动静默创建 0-Token 无损交接新会话${migratedMem > 0 ? `（继承 ${migratedMem} 条锁定记忆）` : ''}`,
+              detail: `${isHardBreaker ? '触发硬上限熔断' : '触及'} ${Math.round(usedPct)}% 水位，已全自动静默创建 0-Token 无损交接新会话${migratedMem > 0 ? `（继承 ${migratedMem} 条锁定记忆）` : ''}${relayNote}`,
               newConversationId: created.newConversationId,
             });
-            recordEvent(cid, 'L3', `全自动触发 L3 无损交接 (${Math.round(usedPct)}% / ${(totalTokens / 1000).toFixed(1)}K) → 新会话 ${created.newConversationId.slice(0, 8)}`);
+            recordEvent(cid, 'L3', `${isHardBreaker ? '硬上限熔断' : '全自动'}触发 L3 无损交接 (${Math.round(usedPct)}% / ${(totalTokens / 1000).toFixed(1)}K) → 新会话 ${created.newConversationId.slice(0, 8)}${relayNote}`);
 
             const cliffNote = maxTokens <= 200000 ? '已避开 200K 费率翻倍区' : `已达 ${capLabel} 上限红线`;
             injectSteps.push({
               systemMessage: {
-                systemMessage: `[ContextPilot L3 Auto-Handoff] Context reached ${Math.round(usedPct)}% (${totalTokens} tokens). A clean continuation session (${created.newConversationId}) has already been created with the structured checkpoint. Keep your current response brief and remind the user they can seamlessly continue in the fresh session.`,
+                systemMessage: `[ContextPilot L3 ${isHardBreaker ? 'Hard-Breaker Handoff' : 'Auto-Handoff'}] Context reached ${Math.round(usedPct)}% (${totalTokens} tokens). A clean continuation session (${created.newConversationId}) has already been created with the structured checkpoint. STOP making any further file edits or tool calls immediately, reply in 1-2 brief sentences, and direct the user to the fresh session.`,
                 metadata: {
-                  user_markdown: `> ⚡ **ContextPilot L3 全自动无损交接已触发**（当前水位 **${Math.round(usedPct)}% · ${(totalTokens / 1000).toFixed(1)}K**，${cliffNote}）\n> 已提取核心决策、修改文件与 FTS5 归档句柄并创建 0-Token 纯净新会话：[立即切换到新会话继续](conversation://${created.newConversationId})`,
+                  user_markdown: `> ⚡ **ContextPilot L3 ${isHardBreaker ? '硬上限熔断交接' : '全自动无损交接'}已触发**（当前水位 **${Math.round(usedPct)}% · ${(totalTokens / 1000).toFixed(1)}K**，${cliffNote}）\n> 已提取任务进度、Git 变更、锁定记忆与 FTS5 归档句柄并创建 0-Token 纯净新会话：[立即切换到新会话继续](conversation://${created.newConversationId})`,
                 },
               },
             });
@@ -271,19 +244,19 @@ async function main() {
         }
       } else if (cfg.l3Mode === 'handoff' && !hasLsRpc) {
         if (!l3WarnedAt) {
-          writeCheckpointMarkdown(cid, title, analysis, activePhase);
-          updateSessionState(cid, { l3_warned_at: Date.now() });
-          recordEvent(cid, 'L3', `水位达 ${Math.round(usedPct)}%，已落盘 CHECKPOINT.md（待侧边栏空闲时自动无损交接）`);
+          writeCheckpointMarkdown(cid, title, analysis, activePhase, { cwd: hookCwd });
+          updateSessionState(cid, { l3_warned_at: Date.now(), l3_wrap_up_at: Date.now() });
+          recordEvent(cid, 'L3', `水位达 ${Math.round(usedPct)}%，已落盘 CHECKPOINT.md（待本轮停稳后由侧边栏自动无损交接）`);
           injectSteps.push({
             systemMessage: {
-              systemMessage: `[ContextPilot L3] Context reached ${Math.round(usedPct)}% (${totalTokens} tokens). Structured checkpoint saved; keep output concise to avoid hitting the ${capLabel} ceiling.`,
+              systemMessage: `[ContextPilot L3] Context reached ${Math.round(usedPct)}% (${totalTokens} tokens). Structured checkpoint saved; finish only your current atomic step, save remaining TODOs via context_pilot_save_task_state, and end your turn so handoff can execute cleanly.`,
             },
           });
           emitOut();
           return;
         }
       } else if (!l3WarnedAt) {
-        writeCheckpointMarkdown(cid, title, analysis, activePhase);
+        writeCheckpointMarkdown(cid, title, analysis, activePhase, { cwd: hookCwd });
         updateSessionState(cid, { l3_warned_at: Date.now() });
         const guided = buildGuidedCompactCommand(cid, analysis, cfg, activePhase);
         recordEvent(cid, 'L3', `水位达 ${Math.round(usedPct)}%，已落盘 CHECKPOINT.md，建议执行 /compact`);

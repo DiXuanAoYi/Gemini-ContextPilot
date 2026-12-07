@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.9.0
+- Add: **Safe-Boundary Graceful Handoff & Long-Task Auto-Relay** (`core/handoff-rpc.mjs`, `hooks/pre-invocation-guard.mjs`, `hooks/session-lifecycle.mjs`, `server/mcp-server.mjs`) — two-stage soft wrap-up at `l3Pct` followed by atomic `Stop`-hook handoff (with hard circuit-breaker at `l3Pct + hardBufferPct`), structured task state via MCP tool `context_pilot_save_task_state`, live Git working-tree snapshot in checkpoints/handoff briefs, and automatic multi-hop relay with configurable safety cap (`maxRelayDepth`, default `5`).
+- Add: **Ascending, Host-Cap-Aware Context Ceiling Cycling** (`core/model-limits.mjs`, `sidecars/context_pilot/ui-helpers.js`) — clicking the ceiling chip always steps upward first (e.g. `256K → 500K → 200K`), respects Antigravity's current `512K` host cap (`500K` practical cycle ceiling), and automatically expands to `1M` / `2M` when future Antigravity runtime telemetry (`reportedMaxTokens`) lifts the host limit.
+- Add: **Built-in Quick-Start Usage Guide Drawer** (`sidecars/context_pilot/index.html`, `app.js`, `styles.css`) — top-bar `指南` / `Guide` button opens a clean 3-section bilingual guide (`Basics & Cap`, `3 Actions`, `L3 & Relay`) that temporarily replaces the body pane while open, with clickable jump cards and first-visit indicator dot.
+- Add: **Obsidian Carbon Dark Theme & Dark Theme Switcher** — new pure carbon-black `obsidian` dark palette set as the default dark theme while preserving classic blue-gray `slate` (`dark`) and automatic host light-mode sync; top-bar `主题` / `Theme` chip toggles between Obsidian and Slate in dark mode and auto-hides in light mode.
+- Change: Default L3 high-watermark threshold raised from `80%` to `90%`, default `maxRelayDepth` raised from `3` to `5`, and selecting `无损开新会话` (`l3Mode: 'handoff'`) now defaults Long-Task Auto-Relay ON (still manually toggleable).
+
 ## 1.8.1
 - Fix: Added loading state (`Checking…`), inline status bar (`#updateStatusLine`), and smooth scroll-to-banner feedback when clicking "Check Updates" in the Strategy tab.
 - UI: Restored the scope reset button label from "全部恢复全局" back to "恢复全局".

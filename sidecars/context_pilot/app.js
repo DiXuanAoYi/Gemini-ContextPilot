@@ -232,6 +232,9 @@ const I18N_DOM = {
     l3Handoff: '无损开新会话',
     l3InSession: '引导 /compact',
     autoSwitchLbl: 'L3 创建后自动切换到新对话',
+    safeBoundaryLbl: '安全边界优雅收尾（防长任务双写冲突）',
+    autoRelayLbl: '长任务自动接力（新会话直接续跑待办）',
+    maxRelayLbl: '最大连续接力棒数',
     dryRunTitle: 'Dry-Run 归档差异预览',
     btnRunL1: '立即执行 L1 归档',
     btnRunL2: '立即执行 L2 归档',
@@ -325,6 +328,9 @@ const I18N_DOM = {
     l3Handoff: 'Clean New Chat',
     l3InSession: 'Guide /compact',
     autoSwitchLbl: 'Auto-switch to new chat after L3 handoff',
+    safeBoundaryLbl: 'Safe-boundary wrap-up (prevents mid-turn dual writes)',
+    autoRelayLbl: 'Long-task Auto-Relay (resume remaining TODOs automatically)',
+    maxRelayLbl: 'Max consecutive auto-relay hops',
     dryRunTitle: 'Dry-Run Archive Preview',
     btnRunL1: 'Run L1 Archive',
     btnRunL2: 'Run L2 Archive',
@@ -397,16 +403,42 @@ function parseRgb(str) {
   return null;
 }
 
+const DARK_THEME_STORAGE_KEY = 'context_pilot_dark_theme_v1';
+let currentDarkTheme = (() => {
+  try {
+    const saved = localStorage.getItem(DARK_THEME_STORAGE_KEY);
+    if (saved === 'slate' || saved === 'obsidian') return saved;
+  } catch {}
+  return 'obsidian';
+})();
+let hostIsDark = true;
+
+function updateThemeButtonUi() {
+  const btn = el('themeToggleBtn');
+  if (!btn) return;
+  btn.classList.toggle('hidden', !hostIsDark);
+  btn.textContent = currentLang === 'en' ? 'Theme' : '主题';
+  const curName = currentDarkTheme === 'slate'
+    ? (currentLang === 'en' ? 'Classic Slate' : '深蓝灰')
+    : (currentLang === 'en' ? 'Obsidian' : '纯黑曜石');
+  btn.title = currentLang === 'en'
+    ? `Switch dark theme (current: ${curName})`
+    : `切换暗黑风格（当前：${curName}）`;
+}
+
 function syncTheme() {
   const hostBg = getComputedStyle(document.documentElement).getPropertyValue('--background').trim();
   const rgb = parseRgb(hostBg);
   if (rgb) {
     const lum = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
-    document.documentElement.setAttribute('data-theme', lum < 128 ? 'dark' : 'light');
-    return;
+    hostIsDark = lum < 128;
+  } else {
+    const isLight = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches;
+    hostIsDark = !isLight;
   }
-  const isLight = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches;
-  document.documentElement.setAttribute('data-theme', isLight ? 'light' : 'dark');
+  const attr = hostIsDark ? (currentDarkTheme === 'slate' ? 'dark' : 'obsidian') : 'light';
+  document.documentElement.setAttribute('data-theme', attr);
+  updateThemeButtonUi();
 }
 
 window.addEventListener('message', (e) => {
@@ -459,6 +491,176 @@ function applyLangTexts() {
   if (el('scopeConfirmCancel')) el('scopeConfirmCancel').textContent = dict.scopeConfirmCancel;
   if (el('scopeConfirmOk')) el('scopeConfirmOk').textContent = dict.scopeConfirmOk;
   renderHandoffPickers();
+  renderGuideDrawer();
+  updateThemeButtonUi();
+}
+
+// ---------- Usage Guide Drawer (Scheme A) ----------
+const GUIDE_SEEN_KEY = 'context_pilot_guide_seen_v1';
+let guideOpen = false;
+let guideSection = 'basics';
+
+function syncGuideNewDot() {
+  const dot = el('helpNewDot');
+  if (!dot) return;
+  let seen = false;
+  try { seen = localStorage.getItem(GUIDE_SEEN_KEY) === '1'; } catch {}
+  dot.classList.toggle('hidden', seen);
+}
+
+function setGuideOpen(open) {
+  guideOpen = Boolean(open);
+  const drawer = el('guideDrawer');
+  const btn = el('helpGuideBtn');
+  const shell = document.querySelector('.shell');
+  if (drawer) drawer.classList.toggle('hidden', !guideOpen);
+  if (btn) btn.classList.toggle('active', guideOpen);
+  if (shell) shell.classList.toggle('guide-open', guideOpen);
+  if (guideOpen) {
+    try { localStorage.setItem(GUIDE_SEEN_KEY, '1'); } catch {}
+    syncGuideNewDot();
+    renderGuideDrawer();
+  }
+}
+
+function renderGuideDrawer() {
+  const isEn = currentLang === 'en';
+  if (el('helpGuideLabel')) el('helpGuideLabel').textContent = isEn ? 'Guide' : '指南';
+  if (el('helpGuideBtn')) el('helpGuideBtn').title = isEn ? 'Open Quick-Start Usage Guide' : '查看 ContextPilot 使用方法速查';
+  if (el('guideTitle')) el('guideTitle').textContent = isEn ? 'ContextPilot Quick Guide' : 'ContextPilot 使用方法速查';
+  if (el('closeGuideBtn')) el('closeGuideBtn').textContent = isEn ? 'Close ✕' : '关闭 ✕';
+
+  const tabLabels = isEn
+    ? { basics: 'Basics & Cap', actions: '3 Actions', l3: 'L3 & Relay' }
+    : { basics: '基础与上限', actions: '三大按钮', l3: 'L3 与接力' };
+  document.querySelectorAll('.guide-tab-btn').forEach((b) => {
+    const k = b.dataset.gsec;
+    if (tabLabels[k]) b.textContent = tabLabels[k];
+    b.classList.toggle('active', k === guideSection);
+  });
+
+  const body = el('guideBody');
+  if (!body) return;
+
+  if (guideSection === 'basics') {
+    body.innerHTML = isEn
+      ? `
+        <div class="guide-card">
+          <div class="guide-card-head">
+            <span>🔒 Only apply to this chat</span>
+            <span class="guide-pill">Default ON</span>
+          </div>
+          <p class="guide-text">Each conversation has an isolated context config. When checked, ceiling, phase, and L1/L2/L3 changes affect <strong>only the current chat</strong> without triggering handoffs in other chats. Click <strong>Reset Global</strong> anytime to revert.</p>
+        </div>
+        <div class="guide-card">
+          <div class="guide-card-head"><span>📏 Context Ceiling (200K / 500K / Custom)</span></div>
+          <ul class="guide-list">
+            <li><strong>Click the cap chip (e.g. 200K)</strong>: steps upward first (<span class="guide-code">200K → 500K → 200K</span> under Antigravity's 512K host limit; auto-unlocks <span class="guide-code">1M</span> when the host raises its limit).</li>
+            <li><strong>Click ✎ beside it</strong>: enter any custom cap (e.g. <span class="guide-code">300k</span>, <span class="guide-code">128000</span>) and choose <em>This Chat</em> or <em>Set Global</em>.</li>
+            <li><strong>Why 200K by default?</strong> Most frontier models charge 2x above 200K and suffer attention decay; 200K is the cost/quality sweet spot.</li>
+          </ul>
+        </div>
+        <div class="guide-card">
+          <div class="guide-card-head"><span>🧭 4 Tabs at a Glance (Click to Jump)</span></div>
+          <div class="guide-grid">
+            <button type="button" class="guide-jump-card" data-jump-tab="meter"><strong>Meter</strong><span>Watermark, cost & handoff</span></button>
+            <button type="button" class="guide-jump-card" data-jump-tab="policy"><strong>Policy</strong><span>Thresholds & L3 auto-relay</span></button>
+            <button type="button" class="guide-jump-card" data-jump-tab="surgeon"><strong>Surgeon</strong><span>Pin or fold token hogs</span></button>
+            <button type="button" class="guide-jump-card" data-jump-tab="vault"><strong>Vault</strong><span>Search archives & memory</span></button>
+          </div>
+        </div>`
+      : `
+        <div class="guide-card">
+          <div class="guide-card-head">
+            <span>🔒 仅对当前会话生效</span>
+            <span class="guide-pill">默认开启</span>
+          </div>
+          <p class="guide-text">每个对话拥有独立隔离环境。勾选时，修改上下文上限、阶段或 L1/L2/L3 阈值<strong>只作用于当前会话</strong>，绝不会误触发其他并发对话新建会话。点右侧「恢复全局」可一键还原默认。</p>
+        </div>
+        <div class="guide-card">
+          <div class="guide-card-head"><span>📏 上下文上限设置（200K / 500K / 自定义）</span></div>
+          <ul class="guide-list">
+            <li><strong>点击数字芯片（如 200K）</strong>：优先向上切大档位（当前 512K 宿主上限下按 <span class="guide-code">200K → 500K → 200K</span> 循环；未来宿主放宽自动解锁 <span class="guide-code">1M</span>）。</li>
+            <li><strong>点击右侧 ✎</strong>：输入任意自定义值（如 <span class="guide-code">300k</span>、<span class="guide-code">128000</span>），点「仅当前」隔离生效或「设为全局」同步为新会话默认值。</li>
+            <li><strong>为什么默认 200K？</strong>多数模型超 200K 会触发 2 倍计费且注意力衰减，200K 是性价比与质量黄金线。</li>
+          </ul>
+        </div>
+        <div class="guide-card">
+          <div class="guide-card-head"><span>🧭 四大页面速查（点击直达）</span></div>
+          <div class="guide-grid">
+            <button type="button" class="guide-jump-card" data-jump-tab="meter"><strong>仪表盘</strong><span>看水位、成本与交接</span></button>
+            <button type="button" class="guide-jump-card" data-jump-tab="policy"><strong>动态策略</strong><span>调阈值与 L3 自动接力</span></button>
+            <button type="button" class="guide-jump-card" data-jump-tab="surgeon"><strong>手术台</strong><span>置顶/折叠 Token 大户</span></button>
+            <button type="button" class="guide-jump-card" data-jump-tab="vault"><strong>归档记忆</strong><span>搜归档原文与记忆</span></button>
+          </div>
+        </div>`;
+  } else if (guideSection === 'actions') {
+    body.innerHTML = isEn
+      ? `
+        <div class="guide-card highlight">
+          <div class="guide-card-head"><span>⚡ Clean Handoff (New Chat)</span><span class="guide-pill accent">Recommended</span></div>
+          <p class="guide-text">Packages your goal, modified files, Git status, and pinned memory into a structured brief, then opens a <strong>fresh 0-Token chat</strong> to continue seamlessly. You can also switch model/thinking effort right below.</p>
+        </div>
+        <div class="guide-card">
+          <div class="guide-card-head"><span>🌿 Branch</span></div>
+          <p class="guide-text">Opens a focus-goal input (e.g. <span class="guide-code">Focus only on login timeout</span>), then click Clean Handoff to fork a dedicated sub-task chat without polluting your main thread.</p>
+        </div>
+        <div class="guide-card">
+          <div class="guide-card-head"><span>📋 Copy /compact</span></div>
+          <p class="guide-text">Want to stay inside the <strong>same chat thread</strong>? Click to copy a phase-tailored <span class="guide-code">/compact</span> command, then paste and send it in chat to compress history in place.</p>
+        </div>`
+      : `
+        <div class="guide-card highlight">
+          <div class="guide-card-head"><span>⚡ 无损交接开新对话</span><span class="guide-pill accent">主力推荐</span></div>
+          <p class="guide-text">一键把当前目标、已改文件、Git 状态和置顶记忆打包为结构化交接单，<strong>开一个 0-Token 全新对话无缝续聊</strong>。旧对话冗余上下文彻底清零，还能在下方顺手切换目标模型与思考强度。</p>
+        </div>
+        <div class="guide-card">
+          <div class="guide-card-head"><span>🌿 分支（聚焦探索 / 对比方案）</span></div>
+          <p class="guide-text">点击展开「聚焦目标」输入框（如 <span class="guide-code">只聚焦修登录超时</span>），再点无损交接。会基于当前进度派生一条专注子任务的新对话，<strong>不打断也不污染主线上下文</strong>。</p>
+        </div>
+        <div class="guide-card">
+          <div class="guide-card-head"><span>📋 复制 /compact（原对话内压缩）</span></div>
+          <p class="guide-text">想留在<strong>同一条聊天记录里</strong>不换新对话时使用：点击复制带当前阶段保护规则的定制 <span class="guide-code">/compact</span> 指令，粘贴到聊天框发送即可触发宿主原地压缩。</p>
+        </div>`;
+  } else {
+    body.innerHTML = isEn
+      ? `
+        <div class="guide-card highlight">
+          <div class="guide-card-head"><span>🚀 Clean Handoff (New Chat)</span><span class="guide-pill accent">Auto-Relay</span></div>
+          <p class="guide-text">At L3 threshold (default 90%), ContextPilot wraps up at a safe turn boundary and opens a fresh 0-Token chat inheriting your cap & memory.</p>
+          <div class="guide-callout"><strong>Long-task Auto-Relay (default ON when selected):</strong> The fresh chat automatically resumes remaining TODOs without manual nudging (default max 5 hops safety cap).</div>
+        </div>
+        <div class="guide-card">
+          <div class="guide-card-head"><span>💬 Guided /compact</span></div>
+          <p class="guide-text">Never opens a new chat automatically. When hitting L3, a notice banner appears on the Meter so you can copy & send <span class="guide-code">/compact</span> to compress in place.</p>
+        </div>
+        <div class="guide-card">
+          <div class="guide-card-head"><span>⚙️ Where to Switch</span></div>
+          <p class="guide-text">Go to <strong>Policy → L3 High-Watermark Auto-Handoff</strong> to switch modes, tune the threshold (72%–95%), or adjust max relay hops (1–10).</p>
+        </div>`
+      : `
+        <div class="guide-card highlight">
+          <div class="guide-card-head"><span>🚀 无损开新会话（L3 推荐模式）</span><span class="guide-pill accent">自动接力</span></div>
+          <p class="guide-text">水位达 L3（默认 90%）时，先在安全边界保存进度并收尾，本轮结束后自动创建纯净新会话并继承上限与记忆。</p>
+          <div class="guide-callout"><strong>默认联动「长任务自动接力」：</strong>选择此模式时自动勾选接力开关，新会话收到交接单后会<strong>直接继续执行剩余待办</strong>（默认最多连续 5 棒防死循环），长任务不断档。</div>
+        </div>
+        <div class="guide-card">
+          <div class="guide-card-head"><span>💬 引导 /compact（原地压缩模式）</span></div>
+          <p class="guide-text">适合偏好单对话到底的场景：触及 L3 红线时<strong>不会自动开新对话</strong>，而是在仪表盘弹出提示条，点「复制 /compact」并粘贴发送到聊天框，手动在原对话内压缩历史。</p>
+        </div>
+        <div class="guide-card">
+          <div class="guide-card-head"><span>⚙️ 切换入口</span></div>
+          <p class="guide-text">在 <strong>动态策略 → L3 高水位自动交接</strong> 中随时切换上述两种模式，自由调节触发阈值（72%~95%）和最大接力棒数（1~10 棒）。</p>
+        </div>`;
+  }
+
+  body.querySelectorAll('.guide-jump-card').forEach((card) => {
+    card.onclick = () => {
+      const targetTab = card.dataset.jumpTab;
+      setGuideOpen(false);
+      if (targetTab) switchTab(targetTab);
+    };
+  });
 }
 
 const HANDOFF_EFFORT_OPTIONS = [
@@ -735,6 +937,12 @@ function render(data) {
   if (Array.isArray(data.availableModels)) {
     updateDiscoveredModels(data.availableModels);
   }
+  if (data.config?.darkTheme && (data.config.darkTheme === 'obsidian' || data.config.darkTheme === 'slate')) {
+    if (data.config.darkTheme !== currentDarkTheme) {
+      currentDarkTheme = data.config.darkTheme;
+      try { localStorage.setItem(DARK_THEME_STORAGE_KEY, currentDarkTheme); } catch {}
+    }
+  }
   syncTheme();
 
   if (data.config?.lang && data.config.lang !== currentLang) {
@@ -774,7 +982,24 @@ function render(data) {
       `Reset cap and all policy sliders for this chat to global defaults (cap ${fmtCap(globalMaxTokens)})`
     );
   }
+  const ui = window.ContextPilotUI;
   el('maxCycleBtn').textContent = fmtCap(maxTokens);
+  if (ui?.buildCycleTiers && ui?.nextMaxTier) {
+    const cycleOpts = { presetTiers: data.presetMaxTokens, modelLimit: data.modelLimit };
+    const tiers = ui.buildCycleTiers(cycleOpts);
+    const nextCap = ui.nextMaxTier(maxTokens, cycleOpts);
+    const pathStr = tiers.map((t) => fmtCap(t)).join(' → ');
+    const hostInfoZh = data.modelLimit?.hostExpanded
+      ? `已自动扩展至 ${fmtCap(data.modelLimit.hardLimit)}`
+      : (data.modelLimit?.hardLimit ? `当前有效上限 ${fmtCap(data.modelLimit.hardLimit)}` : '');
+    const hostInfoEn = data.modelLimit?.hostExpanded
+      ? `auto-expanded to ${fmtCap(data.modelLimit.hardLimit)}`
+      : (data.modelLimit?.hardLimit ? `effective limit ${fmtCap(data.modelLimit.hardLimit)}` : '');
+    el('maxCycleBtn').title = tr(
+      `点击向上切换本会话上限：${pathStr}（下一步 ${fmtCap(nextCap)}${hostInfoZh ? ` · ${hostInfoZh}` : ''}）`,
+      `Click to step ceiling upward: ${pathStr} (next ${fmtCap(nextCap)}${hostInfoEn ? ` · ${hostInfoEn}` : ''})`
+    );
+  }
   if (el('policyCapVal')) el('policyCapVal').textContent = fmtCap(maxTokens);
   if (el('policyGlobalCapVal')) el('policyGlobalCapVal').textContent = fmtCap(globalMaxTokens);
   if (el('capGlobalVal')) el('capGlobalVal').textContent = fmtCap(globalMaxTokens);
@@ -816,7 +1041,6 @@ function render(data) {
   el('modelName').textContent = data.model || 'Antigravity';
   el('stateDot').classList.toggle('running', Boolean(data.running));
 
-  const ui = window.ContextPilotUI;
   const phaseInfo = ui
     ? ui.computePhaseBadge(data, currentLang)
     : {
@@ -921,17 +1145,23 @@ function render(data) {
     d.style.outline = idx === cfg.l3Pct - 1 ? '1.5px solid #ef4444' : '';
   }
 
-  // Model physical ceiling warning
+  // Model / Host physical ceiling warning
   const limWarn = el('modelLimitWarn');
   if (limWarn) {
     if (data.modelLimit?.exceedsHardLimit && data.modelLimit?.hardLimit) {
       limWarn.classList.remove('hidden');
       const hardLabel = fmtCap(data.modelLimit.hardLimit);
+      const fitTarget = data.modelLimit.practicalCycleCap || data.modelLimit.hardLimit;
+      const isHostCap = data.modelLimit.source === 'host-cap' || data.modelLimit.source === 'host-default';
       el('modelLimitWarnText').textContent = currentLang === 'en'
-        ? `Ceiling (${fmtCap(maxTokens)}) exceeds model limit (${hardLabel}); L3 may not trigger.`
-        : `当前上限 (${fmtCap(maxTokens)}) 超出模型物理上限 (${hardLabel})，L3 可能无法及时触发`;
+        ? (isHostCap
+          ? `Ceiling (${fmtCap(maxTokens)}) exceeds Antigravity host limit (${hardLabel}); L3 may not trigger.`
+          : `Ceiling (${fmtCap(maxTokens)}) exceeds model limit (${hardLabel}); L3 may not trigger.`)
+        : (isHostCap
+          ? `当前上限 (${fmtCap(maxTokens)}) 超出 Antigravity 宿主上限 (${hardLabel})，L3 可能无法及时触发`
+          : `当前上限 (${fmtCap(maxTokens)}) 超出模型物理上限 (${hardLabel})，L3 可能无法及时触发`);
       const fitBtn = el('fitModelLimitBtn');
-      if (fitBtn) fitBtn.onclick = () => updateConfig({ maxTokens: data.modelLimit.hardLimit });
+      if (fitBtn) fitBtn.onclick = () => updateConfig({ maxTokens: fitTarget }, 'session');
     } else {
       limWarn.classList.add('hidden');
     }
@@ -1154,6 +1384,14 @@ function renderPolicy(data) {
     el('valL3').textContent = `${cfg.l3Pct}%`;
   }
   el('chkAutoSwitch').checked = Boolean(cfg.autoSwitchOnHandoff);
+  if (el('chkSafeBoundary')) el('chkSafeBoundary').checked = cfg.safeBoundaryHandoff !== false;
+  if (el('chkAutoRelay')) el('chkAutoRelay').checked = Boolean(cfg.autoRelay);
+  if (el('relayDepthRow')) el('relayDepthRow').classList.toggle('hidden', !cfg.autoRelay);
+  if (el('rngMaxRelay') && document.activeElement !== el('rngMaxRelay')) {
+    const maxRelay = Number(cfg.maxRelayDepth) || 5;
+    el('rngMaxRelay').value = maxRelay;
+    if (el('valMaxRelay')) el('valMaxRelay').textContent = tr(`最多 ${maxRelay} 棒`, `Max ${maxRelay} hops`);
+  }
   document.querySelectorAll('input[name="l3Mode"]').forEach((r) => { r.checked = r.value === cfg.l3Mode; });
 
   const pg = el('phaseGrid');
@@ -1876,8 +2114,42 @@ async function deleteMemory(id) {
 
 // ---------- Event Listeners ----------
 document.querySelectorAll('.tab-btn').forEach((btn) => {
-  btn.onclick = () => switchTab(btn.dataset.tab);
+  btn.onclick = () => {
+    if (guideOpen) setGuideOpen(false);
+    switchTab(btn.dataset.tab);
+  };
 });
+
+if (el('themeToggleBtn')) {
+  el('themeToggleBtn').onclick = () => {
+    const nextTheme = currentDarkTheme === 'obsidian' ? 'slate' : 'obsidian';
+    currentDarkTheme = nextTheme;
+    try { localStorage.setItem(DARK_THEME_STORAGE_KEY, nextTheme); } catch {}
+    if (currentState?.config) currentState.config.darkTheme = nextTheme;
+    syncTheme();
+    setHint(
+      nextTheme === 'obsidian'
+        ? tr('已切换至：纯黑曜石', 'Switched dark theme: Obsidian')
+        : tr('已切换至：深蓝灰', 'Switched dark theme: Classic Slate'),
+      'ok',
+      1800
+    );
+    updateConfig({ darkTheme: nextTheme }, 'global');
+  };
+}
+if (el('helpGuideBtn')) {
+  el('helpGuideBtn').onclick = () => setGuideOpen(!guideOpen);
+}
+if (el('closeGuideBtn')) {
+  el('closeGuideBtn').onclick = () => setGuideOpen(false);
+}
+document.querySelectorAll('.guide-tab-btn').forEach((btn) => {
+  btn.onclick = () => {
+    guideSection = btn.dataset.gsec || 'basics';
+    renderGuideDrawer();
+  };
+});
+syncGuideNewDot();
 
 el('langBtn').onclick = () => {
   const nextLang = currentLang === 'zh' ? 'en' : 'zh';
@@ -1900,8 +2172,16 @@ if (el('currencyToggleBtn')) {
 
 el('maxCycleBtn').onclick = () => {
   const cur = currentState?.maxTokens || 200000;
-  const idx = MAX_TIERS.indexOf(cur);
-  const next = idx >= 0 ? MAX_TIERS[(idx + 1) % MAX_TIERS.length] : MAX_TIERS[0];
+  const ui = window.ContextPilotUI;
+  const next = ui?.nextMaxTier
+    ? ui.nextMaxTier(cur, {
+        presetTiers: currentState?.presetMaxTokens,
+        modelLimit: currentState?.modelLimit,
+      })
+    : (() => {
+        const higher = MAX_TIERS.find((t) => t > cur && t <= 500000);
+        return higher !== undefined ? higher : MAX_TIERS[0];
+      })();
   updateConfig({ maxTokens: next }, 'session');
 };
 
@@ -2352,8 +2632,31 @@ el('chkL3').onchange = (e) => updateConfig({ l3Enabled: e.target.checked });
 el('rngL3').oninput = (e) => { el('valL3').textContent = `${e.target.value}%`; };
 el('rngL3').onchange = (e) => updateConfig({ l3Pct: Number(e.target.value) });
 el('chkAutoSwitch').onchange = (e) => updateConfig({ autoSwitchOnHandoff: e.target.checked });
+if (el('chkSafeBoundary')) el('chkSafeBoundary').onchange = (e) => updateConfig({ safeBoundaryHandoff: e.target.checked });
+if (el('chkAutoRelay')) {
+  el('chkAutoRelay').onchange = (e) => {
+    if (el('relayDepthRow')) el('relayDepthRow').classList.toggle('hidden', !e.target.checked);
+    updateConfig({ autoRelay: e.target.checked });
+  };
+}
+if (el('rngMaxRelay')) {
+  el('rngMaxRelay').oninput = (e) => {
+    if (el('valMaxRelay')) el('valMaxRelay').textContent = tr(`最多 ${e.target.value} 棒`, `Max ${e.target.value} hops`);
+  };
+  el('rngMaxRelay').onchange = (e) => updateConfig({ maxRelayDepth: Number(e.target.value) });
+}
 document.querySelectorAll('input[name="l3Mode"]').forEach((r) => {
-  r.onchange = () => { if (r.checked) updateConfig({ l3Mode: r.value }); };
+  r.onchange = () => {
+    if (!r.checked) return;
+    if (r.value === 'handoff') {
+      // Selecting "无损开新会话" defaults Long-Task Auto-Relay ON (user can still uncheck manually)
+      if (el('chkAutoRelay')) el('chkAutoRelay').checked = true;
+      if (el('relayDepthRow')) el('relayDepthRow').classList.remove('hidden');
+      updateConfig({ l3Mode: 'handoff', autoRelay: true });
+    } else {
+      updateConfig({ l3Mode: r.value });
+    }
+  };
 });
 
 el('btnRunL1').onclick = () => doManualCompact('L1');

@@ -1,11 +1,11 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="zh-CN" data-theme="obsidian">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>ContextPilot · Context Compression & Watermark Monitor</title>
   <script src="/preload.js"></script>
-  <link rel="stylesheet" href="/styles.css?v=27" />
+  <link rel="stylesheet" href="/styles.css?v=30" />
 </head>
 <body>
   <div class="shell">
@@ -32,7 +32,14 @@
         <span id="modelName">—</span>
         <span class="sep">·</span>
         <span id="phaseBadge" class="phase-badge phase-coding">核心编码</span>
-        <button class="chip-btn lang-chip" id="langBtn" type="button" title="Switch ZH/EN">EN</button>
+        <div class="sub-actions">
+          <button class="chip-btn theme-chip" id="themeToggleBtn" type="button" title="切换暗黑风格（当前：纯黑曜石）">主题</button>
+          <button class="chip-btn help-chip" id="helpGuideBtn" type="button" title="查看使用指南">
+            <span id="helpGuideLabel">指南</span>
+            <span class="help-dot hidden" id="helpNewDot" aria-hidden="true"></span>
+          </button>
+          <button class="chip-btn lang-chip" id="langBtn" type="button" title="Switch ZH/EN">EN</button>
+        </div>
       </div>
     </header>
 
@@ -58,6 +65,23 @@
 
     <!-- Global Status Hint -->
     <div class="status-hint" id="actionHint"></div>
+
+    <!-- Usage Guide Drawer (Scheme A: slide-over in-place, never crowds 4-Tab nav) -->
+    <section id="guideDrawer" class="panel guide-drawer hidden" aria-label="Usage Guide">
+      <div class="guide-head">
+        <div class="guide-title-wrap">
+          <span class="guide-badge">?</span>
+          <strong id="guideTitle">ContextPilot 使用方法速查</strong>
+        </div>
+        <button class="chip-btn" id="closeGuideBtn" type="button">关闭 ✕</button>
+      </div>
+      <div class="guide-tabs" role="tablist">
+        <button class="guide-tab-btn active" data-gsec="basics" type="button">基础与上限</button>
+        <button class="guide-tab-btn" data-gsec="actions" type="button">三大按钮</button>
+        <button class="guide-tab-btn" data-gsec="l3" type="button">L3 与接力</button>
+      </div>
+      <div class="guide-body" id="guideBody"></div>
+    </section>
 
     <!-- TAB 1: METER -->
     <section id="tab-meter" class="tab-pane">
@@ -109,7 +133,7 @@
         </div>
         <div class="bar-scale">
           <span>0%</span>
-          <span id="rulerSummary">L1 50% · L2 72% · L3 80% (160K)</span>
+          <span id="rulerSummary">L1 50% · L2 72% · L3 90% (180K)</span>
           <span>100%</span>
         </div>
 
@@ -341,15 +365,21 @@
 
         <div class="tier-item">
           <div class="switch-row">
-            <strong><span data-i18n="l3Title">L3 高水位自动交接</span> · <span class="mono" id="valL3">80%</span></strong>
+            <strong><span data-i18n="l3Title">L3 高水位自动交接</span> · <span class="mono" id="valL3">90%</span></strong>
             <input type="checkbox" id="chkL3" checked />
           </div>
-          <input type="range" id="rngL3" min="72" max="95" value="80" />
+          <input type="range" id="rngL3" min="72" max="95" value="90" />
           <div class="radio-row mt-6">
             <label><input type="radio" name="l3Mode" value="handoff" /> <span data-i18n="l3Handoff">无损开新会话</span></label>
             <label><input type="radio" name="l3Mode" value="in-session" checked /> <span data-i18n="l3InSession">引导 /compact</span></label>
           </div>
           <label class="inline-chk mt-6"><input type="checkbox" id="chkAutoSwitch" checked /> <span data-i18n="autoSwitchLbl">L3 创建后自动切换到新对话</span></label>
+          <label class="inline-chk mt-6"><input type="checkbox" id="chkSafeBoundary" checked /> <span data-i18n="safeBoundaryLbl">安全边界优雅收尾（防长任务双写冲突）</span></label>
+          <label class="inline-chk mt-6"><input type="checkbox" id="chkAutoRelay" /> <span data-i18n="autoRelayLbl">长任务自动接力（新会话直接续跑待办）</span></label>
+          <div id="relayDepthRow" class="hidden mt-6">
+            <div class="range-sub"><span data-i18n="maxRelayLbl">最大连续接力棒数</span><span class="mono" id="valMaxRelay">最多 5 棒</span></div>
+            <input type="range" id="rngMaxRelay" min="1" max="10" value="5" />
+          </div>
         </div>
       </div>
 
@@ -370,7 +400,7 @@
       <div class="panel">
         <div class="sec-head">
           <span data-i18n="maintTitle">更新与诊断</span>
-          <span class="mono muted" id="pluginVerBadge">v1.8.1</span>
+          <span class="mono muted" id="pluginVerBadge">v1.9.0</span>
         </div>
         <label class="inline-chk">
           <input type="checkbox" id="chkCheckUpdates" checked />

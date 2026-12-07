@@ -1,6 +1,7 @@
 // Pure UI state & formatting helpers shared by Sidecar app.js (browser) and Node behavior tests.
 (function (root) {
   const MAX_TIERS = [200000, 500000, 1000000];
+  const DEFAULT_PRACTICAL_CYCLE_CAP = 500000; // Antigravity 512K host limit -> practical 500K cap
   const VALID_PHASES = new Set(['research', 'coding', 'debugging', 'review']);
 
   function parseCustomCeiling(raw) {
@@ -27,9 +28,28 @@
     return `${Number.isInteger(k) ? k : Number(k.toFixed(1))}K`;
   }
 
-  function nextMaxTier(cur) {
-    const idx = MAX_TIERS.indexOf(Number(cur));
-    return MAX_TIERS[(idx + 1) % MAX_TIERS.length];
+  function buildCycleTiers({ presetTiers = MAX_TIERS, modelLimit = null } = {}) {
+    const base = Array.isArray(presetTiers) && presetTiers.length
+      ? presetTiers.map(Number).filter((n) => Number.isFinite(n) && n >= 10000)
+      : MAX_TIERS;
+    const rawCap = Number(modelLimit?.practicalCycleCap || modelLimit?.hardLimit || DEFAULT_PRACTICAL_CYCLE_CAP);
+    const topCap = Number.isFinite(rawCap) && rawCap >= 10000 ? Math.round(rawCap) : DEFAULT_PRACTICAL_CYCLE_CAP;
+
+    // Include presets within topCap, and append topCap itself if not already covered
+    // (auto-expands to 1M / 2M once Antigravity raises its host limit in runtime telemetry).
+    const set = new Set(base.filter((t) => t <= topCap));
+    if (topCap > 0) set.add(topCap);
+    const sorted = Array.from(set).sort((a, b) => a - b);
+    return sorted.length ? sorted : [DEFAULT_PRACTICAL_CYCLE_CAP];
+  }
+
+  function nextMaxTier(cur, options = {}) {
+    const current = Number(cur) || 0;
+    const tiers = buildCycleTiers(options);
+    // Ascending priority: jump to the smallest tier strictly greater than current;
+    // once at or above the effective top cap, wrap back to the smallest tier.
+    const higher = tiers.find((t) => t > current);
+    return higher !== undefined ? higher : tiers[0];
   }
 
   function computeStatusPill(data, dict) {
@@ -523,8 +543,10 @@
 
   const api = {
     MAX_TIERS,
+    DEFAULT_PRACTICAL_CYCLE_CAP,
     parseCustomCeiling,
     fmtCap,
+    buildCycleTiers,
     nextMaxTier,
     computeStatusPill,
     computePhaseBadge,

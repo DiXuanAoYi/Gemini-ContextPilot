@@ -67,7 +67,10 @@ function ensureSchema(db) {
       handoff_new_cid TEXT NOT NULL DEFAULT '',
       handoff_at INTEGER NOT NULL DEFAULT 0,
       l3_warned_at INTEGER NOT NULL DEFAULT 0,
+      l3_wrap_up_at INTEGER NOT NULL DEFAULT 0,
       l3_rpc_backoff_until INTEGER NOT NULL DEFAULT 0,
+      relay_depth INTEGER NOT NULL DEFAULT 0,
+      task_state_json TEXT NOT NULL DEFAULT '',
       total_saved_tokens INTEGER NOT NULL DEFAULT 0,
       archived_tokens INTEGER NOT NULL DEFAULT 0,
       detected_phase TEXT NOT NULL DEFAULT '',
@@ -108,8 +111,17 @@ function ensureSchema(db) {
   if (!cols.some((c) => c.name === 'l3_warned_at')) {
     db.exec('ALTER TABLE session_state ADD COLUMN l3_warned_at INTEGER NOT NULL DEFAULT 0;');
   }
+  if (!cols.some((c) => c.name === 'l3_wrap_up_at')) {
+    db.exec('ALTER TABLE session_state ADD COLUMN l3_wrap_up_at INTEGER NOT NULL DEFAULT 0;');
+  }
   if (!cols.some((c) => c.name === 'l3_rpc_backoff_until')) {
     db.exec('ALTER TABLE session_state ADD COLUMN l3_rpc_backoff_until INTEGER NOT NULL DEFAULT 0;');
+  }
+  if (!cols.some((c) => c.name === 'relay_depth')) {
+    db.exec('ALTER TABLE session_state ADD COLUMN relay_depth INTEGER NOT NULL DEFAULT 0;');
+  }
+  if (!cols.some((c) => c.name === 'task_state_json')) {
+    db.exec("ALTER TABLE session_state ADD COLUMN task_state_json TEXT NOT NULL DEFAULT '';");
   }
   if (!cols.some((c) => c.name === 'archived_tokens')) {
     db.exec('ALTER TABLE session_state ADD COLUMN archived_tokens INTEGER NOT NULL DEFAULT 0;');
@@ -581,6 +593,54 @@ export function inheritSessionMemory(sourceCid, targetCid) {
   return copied;
 }
 
+function normalizeStringList(arr, maxItems = 20, maxLen = 280) {
+  if (!Array.isArray(arr)) return [];
+  return arr
+    .map((x) => String(x || '').trim().slice(0, maxLen))
+    .filter(Boolean)
+    .slice(0, maxItems);
+}
+
+export function saveTaskState(conversationId, state = {}) {
+  if (!conversationId) return null;
+  const payload = {
+    goal: String(state.goal || '').trim().slice(0, 600),
+    completed: normalizeStringList(state.completed, 20, 280),
+    remaining: normalizeStringList(state.remaining, 20, 280),
+    currentBlocker: String(state.currentBlocker || '').trim().slice(0, 500),
+    verification: String(state.verification || '').trim().slice(0, 500),
+    updatedAt: Date.now(),
+  };
+  updateSessionState(conversationId, { task_state_json: JSON.stringify(payload) });
+  return payload;
+}
+
+export function getTaskState(conversationId) {
+  if (!conversationId) return null;
+  const row = getSessionState(conversationId);
+  const raw = String(row?.task_state_json || '').trim();
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function inheritRelayState(sourceCid, targetCid) {
+  if (!sourceCid || !targetCid || sourceCid === targetCid) return { relayDepth: 0, copiedTaskState: false };
+  const src = getSessionState(sourceCid);
+  const nextDepth = Math.max(1, Number(src?.relay_depth || 0) + 1);
+  const taskJson = String(src?.task_state_json || '').trim();
+  updateSessionState(targetCid, {
+    relay_depth: nextDepth,
+    ...(taskJson ? { task_state_json: taskJson } : {}),
+  });
+  return { relayDepth: nextDepth, copiedTaskState: Boolean(taskJson) };
+}
+
 export function recordFileRead(conversationId, filePath, sha256, bytes, stepIdx = 0) {
   const db = getDb();
   const key = normalizeFileKey(filePath);
@@ -623,7 +683,10 @@ const ALLOWED_STATE_COLS = new Set([
   'handoff_new_cid',
   'handoff_at',
   'l3_warned_at',
+  'l3_wrap_up_at',
   'l3_rpc_backoff_until',
+  'relay_depth',
+  'task_state_json',
   'total_saved_tokens',
   'archived_tokens',
   'detected_phase',

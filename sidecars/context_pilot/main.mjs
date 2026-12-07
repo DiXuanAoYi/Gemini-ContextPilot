@@ -31,6 +31,7 @@ import {
   getSessionState,
   updateSessionState,
   inheritSessionMemory,
+  inheritRelayState,
   recordEvent,
   listEvents,
   recordCompactionHistory,
@@ -136,7 +137,7 @@ async function writeClipboardNative(text) {
   throw lastErr || new Error('No clipboard utility found (wl-copy / xclip / xsel)');
 }
 
-async function performHandoffViaSidecar(app, cid, { title, projectId, analysis, activePhase, lang, maxTokens = 200000, isAuto = false, focusGoal = '', model = '', thinkingEffort = 'auto', currentModel = '' }) {
+async function performHandoffViaSidecar(app, cid, { title, projectId, analysis, activePhase, lang, maxTokens = 200000, isAuto = false, focusGoal = '', model = '', thinkingEffort = 'auto', currentModel = '', autoRelay = false, relayDepth = 0, maxRelayDepth = 5 }) {
   let pid = projectId || undefined;
   if (!pid && cid) {
     try {
@@ -147,7 +148,12 @@ async function performHandoffViaSidecar(app, cid, { title, projectId, analysis, 
       // ignore metadata fallback error
     }
   }
-  const brief = buildHandoffBrief(cid, title, analysis, activePhase, lang, maxTokens, { focusGoal });
+  const brief = buildHandoffBrief(cid, title, analysis, activePhase, lang, maxTokens, {
+    focusGoal,
+    autoRelay,
+    relayDepth,
+    maxRelayDepth,
+  });
   let handoffModel = resolveHandoffTargetModel(model, thinkingEffort, currentModel);
   let res;
   try {
@@ -164,11 +170,13 @@ async function performHandoffViaSidecar(app, cid, { title, projectId, analysis, 
   }
   const newCid = extractConversationId(res);
 
-  // Inherit parent session's isolated config & pinned memory onto the newly created handoff conversation
+  // Inherit parent session's isolated config, pinned memory & relay task state onto the newly created handoff conversation
   let migratedMem = 0;
+  let relayMeta = { relayDepth: 0, copiedTaskState: false };
   if (newCid) {
     inheritSessionConfig(cid, newCid);
     migratedMem = inheritSessionMemory(cid, newCid);
+    relayMeta = inheritRelayState(cid, newCid);
   }
 
   // ALWAYS persist handoff_done=1 once startConversation has been called, even if SDK omitted newCid
@@ -176,16 +184,18 @@ async function performHandoffViaSidecar(app, cid, { title, projectId, analysis, 
     handoff_done: 1,
     ...(newCid ? { handoff_new_cid: newCid } : {}),
     handoff_at: Date.now(),
+    l3_wrap_up_at: 0,
   });
   const memNote = migratedMem > 0 ? `（继承 ${migratedMem} 条锁定记忆）` : '';
+  const relayNote = autoRelay && !focusGoal ? ` · 自动接力第 ${relayMeta.relayDepth} 棒` : '';
   recordEvent(
     cid,
     'L3',
     newCid
-      ? `${isAuto ? '侧边栏全自动静默触发 L3 无损交接' : '手动触发 L3 无损交接'} → 新会话 ${newCid.slice(0, 8)}${memNote}`
+      ? `${isAuto ? '侧边栏全自动静默触发 L3 无损交接' : '手动触发 L3 无损交接'} → 新会话 ${newCid.slice(0, 8)}${memNote}${relayNote}`
       : `${isAuto ? '侧边栏全自动静默触发 L3 无损交接' : '手动触发 L3 无损交接'} → 已创建纯净新会话`
   );
-  return { newConversationId: newCid, projectId: pid || '', migratedMem };
+  return { newConversationId: newCid, projectId: pid || '', migratedMem, relayDepth: relayMeta.relayDepth };
 }
 
 const app = new SidecarApp();
@@ -245,6 +255,7 @@ app.api('/api/state', async (data) => {
       hasSessionCapOverride: false,
       sessionOverrideKeys: [],
       presetMaxTokens: PRESET_MAX_TOKENS,
+      modelLimit: checkCeilingAgainstModel(cfg.maxTokens),
       phasePresets: PHASE_PRESETS,
     };
   }
@@ -268,17 +279,23 @@ app.api('/api/state', async (data) => {
     maxTokens,
     cfg.phase,
     cfg.lang,
+    cfg.darkTheme,
     cfg.currency,
     cfg.l1Pct,
     cfg.l2Pct,
     cfg.l3Pct,
     cfg.l3Mode,
+    cfg.safeBoundaryHandoff ? 1 : 0,
+    cfg.autoRelay ? 1 : 0,
+    cfg.maxRelayDepth,
     cfg.autoSilent ? 1 : 0,
     cfg.l0Enabled ? 1 : 0,
     cfg.readShield ? 1 : 0,
     sessionState.updated_at || 0,
     sessionState.total_saved_tokens || 0,
     sessionState.handoff_done || 0,
+    sessionState.l3_wrap_up_at || 0,
+    sessionState.relay_depth || 0,
     Math.floor((transcript.idleSec || 0) / 30),
   ].join(':');
   if (data?.ifRevision && String(data.ifRevision) === revision) {
@@ -383,7 +400,7 @@ app.api('/api/state', async (data) => {
     maxTokens,
     globalMaxTokens: globalCfg.maxTokens,
     presetMaxTokens: PRESET_MAX_TOKENS,
-    warnPercent: cfg.l3Pct || cfg.warnPercent || 80,
+    warnPercent: cfg.l3Pct || cfg.warnPercent || 90,
     percent,
     level,
     activePhase,
@@ -400,6 +417,8 @@ app.api('/api/state', async (data) => {
     handoffNewCid: handoffNewCid || sessionState.handoff_new_cid || '',
     handoffTargetExists: Boolean((handoffNewCid || sessionState.handoff_new_cid) && conversationExists(handoffNewCid || sessionState.handoff_new_cid)),
     handoffAt: sessionState.handoff_at || 0,
+    relayDepth: sessionState.relay_depth || 0,
+    wrapUpPending: Boolean(sessionState.l3_wrap_up_at && !sessionState.handoff_done),
     autoHandoffPending,
     blocks: scoredBlocks,
     dryRun: {
@@ -452,6 +471,9 @@ app.api('/api/auto-handoff', async (data) => {
         model: 'same',
         thinkingEffort: 'auto',
         currentModel: transcript.usage?.model || '',
+        autoRelay: cfg.autoRelay,
+        relayDepth: eligibility.sessionState.relay_depth || 0,
+        maxRelayDepth: cfg.maxRelayDepth || 5,
       }),
     });
     return { ok: true, ...res };
@@ -715,6 +737,9 @@ app.api('/api/handoff', async (data) => {
       model: targetModel,
       thinkingEffort,
       currentModel: usage?.model || '',
+      autoRelay: !focusGoal && Boolean(cfg.autoRelay),
+      relayDepth: getSessionState(cid).relay_depth || 0,
+      maxRelayDepth: cfg.maxRelayDepth || 5,
     });
     const effortNote = thinkingEffort !== 'auto' ? ` · 思考强度 ${thinkingEffort}` : '';
     recordCompactionHistory({
@@ -825,7 +850,7 @@ app.api('/api/usage-summary', async (data) => {
     const cid = String(data?.conversationId || '').trim() || queryLatestConversationId();
     const cfg = loadConfig(cid);
     const currency = data?.currency === 'USD' || data?.currency === 'CNY' ? data.currency : (cfg.currency || 'CNY');
-    const warnThreshold = Math.round((cfg.maxTokens || 200000) * (cfg.l3Pct || 80) / 100);
+    const warnThreshold = Math.round((cfg.maxTokens || 200000) * (cfg.l3Pct || 90) / 100);
     if (String(data?.refresh || '') === '1') invalidateUsageSummaryCache();
     return { ok: true, summary: getLocalUsageSummary({ currency, warnThreshold }) };
   } catch (err) {

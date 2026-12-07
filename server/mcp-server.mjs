@@ -9,6 +9,8 @@ import {
   addMemoryItem,
   listMemoryItems,
   deleteMemoryItem,
+  saveTaskState,
+  getTaskState,
   getSessionState,
   recordEvent,
   closeDb,
@@ -145,6 +147,30 @@ const TOOLS = [
       },
     },
   },
+  {
+    name: 'context_pilot_save_task_state',
+    description: 'Save structured long-task continuity state (goal, completed items, ordered remaining TODOs, blocker, and verification command/status) into CHECKPOINT.md so Safe-Boundary Handoff or Auto-Relay can resume seamlessly without guessing.',
+    inputSchema: {
+      type: 'object',
+      required: ['remaining'],
+      properties: {
+        goal: { type: 'string', description: 'High-level task goal.' },
+        completed: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Completed subtasks so far.',
+        },
+        remaining: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Ordered remaining TODO steps for the next session to execute.',
+        },
+        currentBlocker: { type: 'string', description: 'Optional active blocker or open question.' },
+        verification: { type: 'string', description: 'Verification command and latest pass/fail status.' },
+        conversationId: { type: 'string', description: 'Optional conversation ID.' },
+      },
+    },
+  },
 ];
 
 function resolveCidSource(explicitCid) {
@@ -214,6 +240,8 @@ function handleToolCall(name, args = {}) {
       archivedTokens: state.archived_tokens || 0,
       handoffDone: Boolean(state.handoff_done),
       handoffNewConversationId: state.handoff_new_cid || '',
+      relayDepth: state.relay_depth || 0,
+      hasTaskState: Boolean(getTaskState(cid || 'global')),
       pinnedMemoryCount: listMemoryItems(cid, 50).length,
       recentArchivesCount: searchArchives('', { conversationId: cid, limit: 50 }).length,
     };
@@ -369,6 +397,33 @@ function handleToolCall(name, args = {}) {
         .map((x) => ({ id: x.id, action: x.action, score: x.score, saved: x.saved, reason: x.reason, title: x.title })),
     };
     return { content: [{ type: 'text', text: JSON.stringify(compactPlan, null, 2) }] };
+  }
+
+  if (name === 'context_pilot_save_task_state') {
+    const saved = saveTaskState(cid || 'global', {
+      goal: args.goal,
+      completed: args.completed,
+      remaining: args.remaining,
+      currentBlocker: args.currentBlocker,
+      verification: args.verification,
+    });
+    if (!saved) {
+      return { isError: true, content: [{ type: 'text', text: 'Failed to save task state.' }] };
+    }
+    const { usage } = readTranscriptUsage(cid);
+    const total = usage?.totalTokens || 0;
+    const meta = queryConversationMeta(cid);
+    const title = meta?.title || `Session #${cid.slice(0, 8)}`;
+    const analysis = analyzeTranscript(cid, { totalTokensHint: total });
+    const activePhase = cfg.autoDetectPhase ? detectTaskPhase(analysis) : cfg.phase;
+    const cp = writeCheckpointMarkdown(cid || 'global', title, analysis, activePhase);
+    recordEvent(cid || 'global', 'STATE', `已保存结构化任务进度（已完成 ${saved.completed.length} 项 / 剩余待办 ${saved.remaining.length} 项）`);
+    return {
+      content: [{
+        type: 'text',
+        text: `Saved structured task continuity state (${saved.completed.length} completed, ${saved.remaining.length} remaining) and refreshed ${cp.path}.`,
+      }],
+    };
   }
 
   return { isError: true, content: [{ type: 'text', text: `Unknown tool: ${name}` }] };

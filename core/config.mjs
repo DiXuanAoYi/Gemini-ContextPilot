@@ -46,7 +46,7 @@ export const PHASE_PRESETS = {
     descEn: 'Preserve findings & architecture maps; fold large raw files aggressively.',
     l1Pct: 42,
     l2Pct: 66,
-    l3Pct: 78,
+    l3Pct: 88,
     keepRecentTurns: 2,
     weights: { system: 80, mcp: 65, chat: 78, files: 46, tools: 40, pinned: 100 },
   },
@@ -58,7 +58,7 @@ export const PHASE_PRESETS = {
     descEn: 'Protect active source edits & contracts; aggressively compress stale logs.',
     l1Pct: 50,
     l2Pct: 72,
-    l3Pct: 80,
+    l3Pct: 90,
     keepRecentTurns: 3,
     weights: { system: 85, mcp: 60, chat: 74, files: 82, tools: 36, pinned: 100 },
   },
@@ -70,7 +70,7 @@ export const PHASE_PRESETS = {
     descEn: 'Protect stack traces, failing tests & ruled-out hypotheses.',
     l1Pct: 55,
     l2Pct: 75,
-    l3Pct: 84,
+    l3Pct: 92,
     keepRecentTurns: 4,
     weights: { system: 80, mcp: 55, chat: 76, files: 72, tools: 80, pinned: 100 },
   },
@@ -82,7 +82,7 @@ export const PHASE_PRESETS = {
     descEn: 'Prioritize diffs, security boundaries & checklist invariants.',
     l1Pct: 46,
     l2Pct: 68,
-    l3Pct: 80,
+    l3Pct: 90,
     keepRecentTurns: 3,
     weights: { system: 88, mcp: 60, chat: 78, files: 76, tools: 48, pinned: 100 },
   },
@@ -90,11 +90,12 @@ export const PHASE_PRESETS = {
 
 export const DEFAULT_CONFIG = {
   lang: 'zh',
+  darkTheme: 'obsidian',   // Dark palette when host is dark: 'obsidian' (default carbon black) | 'slate' (classic blue-gray)
   currency: 'CNY',         // Display currency for session cost & cache savings ('CNY' | 'USD')
   scopeToSession: true,    // Default ON: edits apply ONLY to the current conversation (isolated context env)
   maxTokens: DEFAULT_GLOBAL_MAX_TOKENS, // Default 256K global baseline; initial per-session ceiling starts at 200K
   useInitialSessionCap: true, // On first use (until global maxTokens is customized), untouched sessions start at 200K
-  warnPercent: 80,
+  warnPercent: 90,
   autoSilent: true,        // User preference #2: full-auto silent L1/L2/L3 execution
   phase: 'coding',
   autoDetectPhase: true,
@@ -111,15 +112,19 @@ export const DEFAULT_CONFIG = {
   hysteresisStepPct: 12,   // Avoid KV-Cache thrashing: wait before re-triggering
   cacheAlign: true,
   l3Enabled: true,
-  l3Pct: 80,               // L3 auto-handoff trigger percent of active ceiling
+  l3Pct: 90,               // L3 auto-handoff trigger percent of active ceiling
   l3Mode: 'in-session',    // 'in-session' (guided /compact, default) | 'handoff' (fresh 0-token chat)
+  safeBoundaryHandoff: true, // Two-stage graceful wrap-up at l3Pct -> atomic handoff at Stop hook; hard breaker at l3Pct + hardBufferPct
+  hardBufferPct: 8,        // Emergency circuit-breaker buffer above l3Pct (3-15%)
+  autoRelay: false,        // Long-task Auto-Relay: fresh 0-token session resumes remaining TODOs automatically
+  maxRelayDepth: 5,        // Max consecutive auto-relay hops before pausing for user confirmation (1-10)
   autoSwitchOnHandoff: true,
   benchmarkRole: 'off',    // 'off' | 'baseline' (pure-observation bypass) | 'shielded' (A/B experimental)
   checkUpdates: true,      // Auto-check GitHub Releases (24h cached, read-only)
   cnyRate: 7.1,            // Custom USD->CNY display rate
 };
 
-const GLOBAL_ONLY_KEYS = new Set(['lang', 'currency', 'scopeToSession', 'useInitialSessionCap', 'checkUpdates', 'cnyRate']);
+const GLOBAL_ONLY_KEYS = new Set(['lang', 'darkTheme', 'currency', 'scopeToSession', 'useInitialSessionCap', 'checkUpdates', 'cnyRate']);
 const ALLOWED_CONFIG_KEYS = new Set(Object.keys(DEFAULT_CONFIG));
 
 function clamp(v, min, max, fallback) {
@@ -155,6 +160,7 @@ function normalizeConfig(raw) {
   merged.maxTokens = parsedMax ?? DEFAULT_CONFIG.maxTokens;
   if (!PHASE_PRESETS[merged.phase]) merged.phase = 'coding';
   if (merged.lang !== 'zh' && merged.lang !== 'en') merged.lang = 'zh';
+  merged.darkTheme = merged.darkTheme === 'slate' ? 'slate' : 'obsidian';
   merged.currency = merged.currency === 'USD' ? 'USD' : 'CNY';
   merged.scopeToSession = merged.scopeToSession !== false;
   merged.useInitialSessionCap = merged.useInitialSessionCap !== false;
@@ -171,6 +177,11 @@ function normalizeConfig(raw) {
   merged.l2Pct = clamp(merged.l2Pct, Math.min(85, merged.l1Pct + 5), 90, DEFAULT_CONFIG.l2Pct);
   merged.l3Enabled = merged.l3Enabled !== false;
   merged.l3Pct = clamp(merged.l3Pct, Math.min(95, merged.l2Pct + 4), 96, DEFAULT_CONFIG.l3Pct);
+  merged.safeBoundaryHandoff = merged.safeBoundaryHandoff !== false;
+  merged.hardBufferPct = Math.round(clamp(merged.hardBufferPct, 3, 15, DEFAULT_CONFIG.hardBufferPct));
+  merged.l3Mode = merged.l3Mode === 'handoff' ? 'handoff' : 'in-session';
+  merged.autoRelay = raw?.autoRelay !== undefined ? raw.autoRelay === true : merged.l3Mode === 'handoff';
+  merged.maxRelayDepth = Math.round(clamp(merged.maxRelayDepth, 1, 10, DEFAULT_CONFIG.maxRelayDepth));
   merged.cacheAlign = merged.cacheAlign !== false;
   merged.autoSwitchOnHandoff = merged.autoSwitchOnHandoff !== false;
   merged.checkUpdates = merged.checkUpdates !== false;
@@ -178,7 +189,6 @@ function normalizeConfig(raw) {
   merged.warnPercent = clamp(merged.warnPercent, 30, 95, DEFAULT_CONFIG.warnPercent);
   merged.hysteresisStepPct = clamp(merged.hysteresisStepPct, 2, 30, DEFAULT_CONFIG.hysteresisStepPct);
   merged.keepRecentTurns = clamp(merged.keepRecentTurns, 1, 10, DEFAULT_CONFIG.keepRecentTurns);
-  merged.l3Mode = merged.l3Mode === 'handoff' ? 'handoff' : 'in-session';
   merged.benchmarkRole = (merged.benchmarkRole === 'baseline' || merged.benchmarkRole === 'shielded')
     ? merged.benchmarkRole
     : 'off';
@@ -252,6 +262,10 @@ export function loadConfig(conversationId = '', globalCfgOpt = null) {
 
 function applyPatchFields(target, patch, fallbackMaxTokens) {
   const next = { ...target, ...patch };
+  // Selecting 'handoff' (无损开新会话) defaults Long-Task Auto-Relay ON unless explicitly set in the same patch
+  if (patch.l3Mode === 'handoff' && patch.autoRelay === undefined && target.l3Mode !== 'handoff') {
+    next.autoRelay = true;
+  }
   if (patch.maxTokens !== undefined) {
     const parsed = parseTokenCeiling(patch.maxTokens);
     if (parsed !== null) next.maxTokens = parsed;
